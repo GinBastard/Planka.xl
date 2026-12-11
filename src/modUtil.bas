@@ -1,4 +1,7 @@
-﻿Option Explicit
+Option Explicit
+
+Public gRepairEditRow As Long
+Public gSuppressRedraw As Boolean
 
 Public Const SH_SET As String = "Настройки"
 Public Const SH_LINES As String = "Линии"
@@ -24,14 +27,29 @@ Public gDateRow As Long
 
 ' Строка, которую открывает форма процесса (0 = новый процесс)
 Public gProcEditRow As Long
+Public gProcCommentOnly As Boolean
 ' Строки для форм продукта и сотрудника (0 = новый)
 Public gProdEditRow As Long
 Public gProdBaseRow As Long
 Public gEmpEditRow As Long
+' Значения, которые форма процесса передаёт в форму нового продукта
+Public gProdPresetView As String
+Public gProdPresetMark As String
+Public gProdPresetKind As String
+Public gProdPresetWidth As String
+Public gProdPresetThick As String
+Public gGanttContextRow As Long
+Public gGanttContextCol As Long
+Public gGanttProcessRow As Long
+Public gGanttLineCode As String
+Public gGanttStart As Date
+Public gProcPresetLine As String
+Public gProcPresetStart As Date
+Public gProcPresetAuto As Boolean
 Private mHol As Object
 
 Public Type ShiftRec
-    Code As String
+    code As String
     Name As String
     StartMin As Long
     EndMin As Long
@@ -42,61 +60,68 @@ Public Type ShiftRec
 End Type
 
 Public Type LineRec
-    Code As String
+    code As String
     Name As String
-    Kind As String
-    Speed As Double
-    Streams As Double
+    kind As String
+    speed As Double
+    streams As Double
     People As Double
     Color As Long
     Active As Boolean
-    Shop As String
+    shop As String
 End Type
 
 Public Type ProdRec
-    Code As String
+    code As String
     Name As String
     ShortName As String
     Mark As String
-    Kind As String
+    kind As String
     ProdView As String
     Unit As String
-    Width As Double
-    Thick As Double
-    InitThick As Double
+    width As Double
+    thick As Double
+    initThick As Double
     CalcThick As Double
-    Edges As Boolean
-    EdgeWidth As Double
-    Streams As Double
+    edges As Boolean
+    edgeWidth As Double
+    streams As Double
     CalcWidth As Double
     Density As Double
-    Speed As Double
+    speed As Double
     People As Double
-    SetupMin As Long
+    setupMin As Long
     Active As Boolean
 End Type
 
 Public Type ProcRec
     Row As Long
-    ID As String
+    id As String
     OrderNo As String
     Client As String
-    LineCode As String
-    ProdCode As String
-    Qty As Double
+    lineCode As String
+    prodCode As String
+    qty As Double
     Unit As String
-    StartDt As Date
+    startDt As Date
     People As Double
-    Speed As Double
-    Streams As Double
+    speed As Double
+    streams As Double
     Color As Long
     HasColor As Boolean
-    Note As String
-    DurMin As Long
-    EndDt As Date
-    Status As String
+    note As String
+    durMin As Long
+    endDt As Date
+    ProdStartDt As Date
+    ProdEndDt As Date
+    SetupBeforeMin As Long
+    SetupAfterMin As Long
+    setupPeople As Double
+    status As String
     Msg As String
-    Shop As String
+    shop As String
+    IsRepair As Boolean
+    repairMin As Long
 End Type
 
 Public Function ShByName(ByVal nm As String) As Worksheet
@@ -147,11 +172,22 @@ Public Function StepMinutes() As Long
 End Function
 
 Public Function HorizonStart() As Date
-    HorizonStart = CDate(ShByName(SH_SET).Range("B3").Value)
+    Dim ws As Worksheet, d As Date
+    Set ws = ShByName(SH_SET)
+    If ws Is Nothing Then Exit Function
+    If IsDate(ws.Range("B3").Value) Then
+        d = CDate(ws.Range("B3").Value)
+    Else
+        d = Date
+    End If
+    HorizonStart = DateSerial(Year(d), Month(d), 1)
 End Function
 
 Public Function HorizonDays() As Long
-    HorizonDays = AsLng(ShByName(SH_SET).Range("B4").Value, 31)
+    Dim d0 As Date
+    d0 = HorizonStart()
+    If d0 = 0 Then Exit Function
+    HorizonDays = DateDiff("d", d0, DateSerial(Year(d0), Month(d0) + 3, 1))
 End Function
 
 Public Function RoundUpTo(ByVal x As Double, ByVal step As Double) As Double
@@ -176,13 +212,13 @@ Public Function SampleColor(ByVal cell As Range, ByVal def As Long) As Long
 End Function
 
 Public Function ShiftCodeFromCell(ByVal v As Variant) As String
-    Dim s As String, p As Long
+    Dim s As String, P As Long
     If IsEmpty(v) Then Exit Function
     If IsError(v) Then Exit Function
     s = UCase$(Trim$(CStr(v)))
     If Len(s) = 0 Then Exit Function
-    p = InStr(s, " ")
-    If p > 0 Then s = Left$(s, p - 1)
+    P = InStr(s, " ")
+    If P > 0 Then s = Left$(s, P - 1)
     ShiftCodeFromCell = Left$(s, 1)
 End Function
 
@@ -232,12 +268,12 @@ Public Function TextColorFor(ByVal bg As Long) As Long
 End Function
 
 Public Function EmptyShift() As ShiftRec
-    EmptyShift.Code = ""
+    EmptyShift.code = ""
     EmptyShift.Active = False
 End Function
 
 Public Function EmptyProc() As ProcRec
-    EmptyProc.Status = ""
+    EmptyProc.status = ""
     EmptyProc.Msg = ""
 End Function
 
@@ -250,8 +286,8 @@ Public Sub ReadShifts(ByVal ws As Worksheet, ByRef shifts() As ShiftRec, ByRef n
     last = LastRowOf(ws, 1)
     For r = 4 To last
         s = EmptyShift()
-        s.Code = NormCode(CStr(ws.Cells(r, 1).Value))
-        If Len(s.Code) > 0 Then
+        s.code = NormCode(CStr(ws.Cells(r, 1).Value))
+        If Len(s.code) > 0 Then
             s.Name = CStr(ws.Cells(r, 2).Value)
             s.StartMin = TimeToMin(ws.Cells(r, 3).Value)
             s.EndMin = TimeToMin(ws.Cells(r, 4).Value)
@@ -276,19 +312,19 @@ Public Function GetShiftFor(ByVal dt As Date, ByRef shifts() As ShiftRec, ByVal 
         If shifts(i).Active Then
             If shifts(i).StartMin < shifts(i).EndMin Then
                 If m >= shifts(i).StartMin And m < shifts(i).EndMin Then
-                    code = shifts(i).Code
+                    code = shifts(i).code
                     shiftDate = d0
                     GetShiftFor = True
                     Exit Function
                 End If
             Else
                 If m >= shifts(i).StartMin Then
-                    code = shifts(i).Code
+                    code = shifts(i).code
                     shiftDate = d0
                     GetShiftFor = True
                     Exit Function
                 ElseIf m < shifts(i).EndMin Then
-                    code = shifts(i).Code
+                    code = shifts(i).code
                     shiftDate = d0 - 1
                     GetShiftFor = True
                     Exit Function
@@ -316,7 +352,7 @@ End Function
 Public Function IsShiftCode(ByVal code As String, ByRef shifts() As ShiftRec, ByVal n As Long) As Boolean
     Dim i As Long
     For i = 1 To n
-        If shifts(i).Code = code Then
+        If shifts(i).code = code Then
             IsShiftCode = True
             Exit Function
         End If
@@ -331,15 +367,15 @@ Public Function GetLine(ByVal code As String) As LineRec
     last = LastRowOf(ws, 1)
     For r = 4 To last
         If NormCode(CStr(ws.Cells(r, 1).Value)) = c Then
-            GetLine.Code = c
+            GetLine.code = c
             GetLine.Name = CStr(ws.Cells(r, 2).Value)
-            GetLine.Kind = Trim$(CStr(ws.Cells(r, 3).Value))
-            GetLine.Speed = AsDbl(ws.Cells(r, 4).Value)
-            GetLine.Streams = AsDbl(ws.Cells(r, 5).Value)
+            GetLine.kind = Trim$(CStr(ws.Cells(r, 3).Value))
+            GetLine.speed = AsDbl(ws.Cells(r, 4).Value)
+            GetLine.streams = AsDbl(ws.Cells(r, 5).Value)
             GetLine.People = AsDbl(ws.Cells(r, 6).Value)
             GetLine.Color = SampleColor(ws.Cells(r, 7), RGB(91, 155, 213))
             GetLine.Active = (NormCode(CStr(ws.Cells(r, 8).Value)) <> "НЕТ")
-            GetLine.Shop = ShopName(CStr(ws.Cells(r, 9).Value))
+            GetLine.shop = ShopName(CStr(ws.Cells(r, 9).Value))
             Exit Function
         End If
     Next r
@@ -353,26 +389,26 @@ Public Function GetProduct(ByVal code As String) As ProdRec
     last = LastRowOf(ws, 1)
     For r = 4 To last
         If NormCode(CStr(ws.Cells(r, 1).Value)) = c Then
-            GetProduct.Code = c
+            GetProduct.code = c
             GetProduct.Name = CStr(ws.Cells(r, 2).Value)
             GetProduct.ShortName = Trim$(CStr(ws.Cells(r, 3).Value))
             If Len(GetProduct.ShortName) = 0 Then GetProduct.ShortName = GetProduct.Name
             GetProduct.Mark = Trim$(CStr(ws.Cells(r, 4).Value))
-            GetProduct.Kind = Trim$(CStr(ws.Cells(r, 5).Value))
+            GetProduct.kind = Trim$(CStr(ws.Cells(r, 5).Value))
             GetProduct.ProdView = Trim$(CStr(ws.Cells(r, 6).Value))
             GetProduct.Unit = CStr(ws.Cells(r, 7).Value)
             GetProduct.Width = AsDbl(ws.Cells(r, 8).Value)
-            GetProduct.Thick = AsDbl(ws.Cells(r, 9).Value)
-            GetProduct.InitThick = AsDbl(ws.Cells(r, 10).Value)
+            GetProduct.thick = AsDbl(ws.Cells(r, 9).Value)
+            GetProduct.initThick = AsDbl(ws.Cells(r, 10).Value)
             GetProduct.CalcThick = AsDbl(ws.Cells(r, 11).Value)
-            GetProduct.Edges = (NormCode(CStr(ws.Cells(r, 12).Value)) <> "НЕТ")
-            GetProduct.EdgeWidth = AsDbl(ws.Cells(r, 13).Value)
-            GetProduct.Streams = AsDbl(ws.Cells(r, 14).Value)
+            GetProduct.edges = (NormCode(CStr(ws.Cells(r, 12).Value)) <> "НЕТ")
+            GetProduct.edgeWidth = AsDbl(ws.Cells(r, 13).Value)
+            GetProduct.streams = AsDbl(ws.Cells(r, 14).Value)
             GetProduct.CalcWidth = AsDbl(ws.Cells(r, 15).Value)
             GetProduct.Density = AsDbl(ws.Cells(r, 16).Value)
-            GetProduct.Speed = AsDbl(ws.Cells(r, 17).Value)
+            GetProduct.speed = AsDbl(ws.Cells(r, 17).Value)
             GetProduct.People = AsDbl(ws.Cells(r, 18).Value)
-            GetProduct.SetupMin = AsLng(ws.Cells(r, 19).Value)
+            GetProduct.setupMin = AsLng(ws.Cells(r, 19).Value)
             GetProduct.Active = (NormCode(CStr(ws.Cells(r, 20).Value)) <> "НЕТ")
             Exit Function
         End If
@@ -428,7 +464,7 @@ Public Function StatusPriority(ByVal st As String) As Long
 End Function
 
 Public Sub SetStatus(ByRef P As ProcRec, ByVal st As String)
-    If StatusPriority(st) > StatusPriority(P.Status) Then P.Status = st
+    If StatusPriority(st) > StatusPriority(P.status) Then P.status = st
 End Sub
 
 ' ---------- типы линии и цеха ----------
@@ -573,7 +609,7 @@ Public Function LineCodesForProd(ByVal prodCode As String, ByVal shop As String)
     LineCodesForProd = ""
     Set ws = ShByName(SH_LINES)
     If ws Is Nothing Then Exit Function
-    kind = GetProduct(prodCode).Kind
+    kind = GetProduct(prodCode).kind
     last = LastRowOf(ws, 1)
     If Len(Trim$(shop)) > 0 Then shop = ShopName(shop)
     For r = 4 To last
@@ -592,7 +628,7 @@ Public Function LineCodesForProd(ByVal prodCode As String, ByVal shop As String)
 End Function
 
 
-' Расчётная толщина: толщина продукции − начальная толщина (толщина слоя адгезива)
+' Расчётная толщина: толщина продукции ? начальная толщина (толщина слоя адгезива)
 Public Function ProdCalcThick(ByVal thick As Double, ByVal initThick As Double) As Double
     Dim v As Double
     v = thick - initThick
@@ -600,7 +636,7 @@ Public Function ProdCalcThick(ByVal thick As Double, ByVal initThick As Double) 
     ProdCalcThick = Round(v, 2)
 End Function
 
-' Расчётная ширина: 1 ручей -> ширина + кромка×2; N ручьёв -> (ширина×N + кромка×2)/N
+' Расчётная ширина: 1 ручей -> ширина + кромка?2; N ручьёв -> (ширина?N + кромка?2)/N
 Public Function ProdCalcWidth(ByVal width As Double, ByVal streams As Double, _
         ByVal edges As Boolean, ByVal edgeWidth As Double) As Double
     Dim n As Double
@@ -620,11 +656,188 @@ Public Function CheckProcPair(ByVal lineCode As String, ByVal prodCode As String
     CheckProcPair = ""
     lr = GetLine(lineCode)
     pr = GetProduct(prodCode)
-    If Len(lr.Code) = 0 Or Len(pr.Code) = 0 Then Exit Function
-    If Not LineAllowsType(lr.Kind, pr.Kind) Then
-        CheckProcPair = "Линия " & lr.Code & " («" & lr.Kind & "») не подходит продукту «" & _
-                       pr.Name & "» («" & pr.Kind & "»)"
+    If Len(lr.code) = 0 Or Len(pr.code) = 0 Then Exit Function
+    If Not LineAllowsType(lr.kind, pr.kind) Then
+        CheckProcPair = "Линия " & lr.code & " («" & lr.kind & "») не подходит продукту «" & _
+                       pr.Name & "» («" & pr.kind & "»)"
     End If
+End Function
+
+' ---------- проверка предлагаемого процесса ----------
+
+' Длительность процесса в минутах по тем же правилам, что и в расчёте
+Public Function CalcProcDur(ByVal qty As Double, ByVal speed As Double, ByVal streams As Double) As Long
+    Dim st As Long, rawMin As Double, d As Long
+    st = StepMinutes()
+    If st < 1 Then st = 60
+    If qty <= 0 Or speed <= 0 Or streams <= 0 Then Exit Function
+    rawMin = qty / (speed * streams)
+    d = CLng(RoundUpTo(rawMin, st))
+    If d < st Then d = st
+    CalcProcDur = d
+End Function
+
+' Конец процесса в строке «Процессов»: сохранённый или вычисленный
+Public Function ProcEndAtRow(ByVal ws As Worksheet, ByVal r As Long) As Date
+    Dim v As Variant, startDt As Date, dur As Long, smin As Double
+    Dim pr As ProdRec, lr As LineRec
+    Dim qty As Double, speed As Double, streams As Double
+    If ws Is Nothing Then Exit Function
+    If r < 4 Then Exit Function
+
+    v = ws.Cells(r, 15).Value
+    If IsDate(v) Then
+        ProcEndAtRow = CDate(v)
+        Exit Function
+    ElseIf IsNumeric(v) Then
+        If CDbl(v) > 1000 Then
+            ProcEndAtRow = CDate(CDbl(v))
+            Exit Function
+        End If
+    End If
+
+    v = ws.Cells(r, 8).Value
+    If IsDate(v) Then
+        startDt = CDate(v)
+    ElseIf IsNumeric(v) Then
+        If CDbl(v) > 1000 Then startDt = CDate(CDbl(v))
+    End If
+    If startDt = 0 Then Exit Function
+
+    ' Ремонт линии: длительность берётся из V, людей и продукта не требует.
+    If NormCode(CStr(ws.Cells(r, 21).Value)) = "РЕМОНТ" Then
+        dur = CLng(RoundUpTo(AsDbl(ws.Cells(r, 22).Value), StepMinutes()))
+        If dur <= 0 Then Exit Function
+        ProcEndAtRow = CDate(CDbl(startDt) + dur / 1440#)
+        Exit Function
+    End If
+
+    qty = AsDbl(ws.Cells(r, 6).Value)
+    speed = AsDbl(ws.Cells(r, 10).Value)
+    streams = AsDbl(ws.Cells(r, 11).Value)
+    pr = GetProduct(CStr(ws.Cells(r, 5).Value))
+    lr = GetLine(CStr(ws.Cells(r, 4).Value))
+    If speed <= 0 Then speed = pr.speed
+    If streams <= 0 Then streams = pr.streams
+    If speed <= 0 Then speed = lr.speed
+    If streams <= 0 Then streams = lr.streams
+    dur = CalcProcDur(qty, speed, streams)
+    If dur <= 0 Then Exit Function
+    dur = dur + CLng(RoundUpTo(AsLng(ws.Cells(r, 18).Value), StepMinutes()))
+    dur = dur + CLng(RoundUpTo(AsLng(ws.Cells(r, 19).Value), StepMinutes()))
+
+    smin = (CDbl(startDt) - CDbl(HorizonStart())) * 1440#
+    smin = RoundUpTo(smin, StepMinutes())
+    ProcEndAtRow = CDate(CDbl(HorizonStart()) + (smin + dur) / 1440#)
+End Function
+
+' Завершённый процесс: начало и конец старше 24 часов.
+' Отметка сохраняется в столбце W и не зависит от текущих часов.
+Public Function IsProcessLockedByCompletion( _
+    ByVal ws As Worksheet, _
+    ByVal r As Long, _
+    Optional ByVal persist As Boolean = True) As Boolean
+
+    Dim marker As Variant
+    Dim startValue As Variant
+    Dim endValue As Variant
+    Dim startDt As Date
+    Dim endDt As Date
+
+    If ws Is Nothing Or r < 4 Then Exit Function
+
+    marker = ws.Cells(r, 23).Value
+
+    If VarType(marker) = vbBoolean Then
+        If marker = True Then
+            IsProcessLockedByCompletion = True
+            Exit Function
+        End If
+    ElseIf NormCode(CStr(marker)) = "TRUE" _
+        Or NormCode(CStr(marker)) = "ДА" _
+        Or CStr(marker) = "1" Then
+        IsProcessLockedByCompletion = True
+        Exit Function
+    End If
+
+    startValue = ws.Cells(r, 8).Value
+    If IsDate(startValue) Then
+        startDt = CDate(startValue)
+    ElseIf IsNumeric(startValue) Then
+        If CDbl(startValue) > 1000 Then startDt = CDate(CDbl(startValue))
+    End If
+
+    If startDt = 0 Then Exit Function
+
+    endValue = ws.Cells(r, 15).Value
+    If IsDate(endValue) Then
+        endDt = CDate(endValue)
+    ElseIf IsNumeric(endValue) Then
+        If CDbl(endValue) > 1000 Then endDt = CDate(CDbl(endValue))
+    End If
+
+    If endDt = 0 Then endDt = ProcEndAtRow(ws, r)
+    If endDt = 0 Then Exit Function
+
+    If startDt <= Now - 1# And endDt <= Now - 1# Then
+        If persist Then
+            ws.Cells(r, 23).Value = 1
+            ws.Cells(r, 23).NumberFormat = """завершён"";;;"
+        End If
+        IsProcessLockedByCompletion = True
+    End If
+End Function
+
+' Строка «Процессов» — это ремонт линии (U = РЕМОНТ)?
+Public Function IsRepairRow(ByVal ws As Worksheet, ByVal r As Long) As Boolean
+    If ws Is Nothing Or r < 4 Then Exit Function
+    IsRepairRow = (NormCode(CStr(ws.Cells(r, 21).Value)) = "РЕМОНТ")
+End Function
+
+' Пересечения предлагаемого процесса с другими процессами той же линии.
+' Возвращает текст со списком (ID / заказ / интервал) или пустую строку.
+Public Function ProcConflicts(ByVal lineCode As String, ByVal shop As String, _
+        ByVal startDt As Date, ByVal endDt As Date, ByVal skipRow As Long) As String
+    Dim ws As Worksheet, r As Long, last As Long
+    Dim oStart As Date, oEnd As Date, sid As String, sord As String
+    Dim lr As LineRec, parts As String
+    
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Function
+    last = LastProcRow(ws)
+    For r = 4 To last
+        If r <> skipRow Then
+            If HasVal(ws.Cells(r, 4).Value) And HasVal(ws.Cells(r, 5).Value) Then
+                If NormCode(CStr(ws.Cells(r, 4).Value)) = NormCode(lineCode) Then
+                    lr = GetLine(CStr(ws.Cells(r, 4).Value))
+                    If NormCode(lr.shop) = NormCode(ShopName(shop)) Then
+                        oStart = 0
+                        If IsDate(ws.Cells(r, 8).Value) Then
+                            oStart = CDate(ws.Cells(r, 8).Value)
+                        ElseIf IsNumeric(ws.Cells(r, 8).Value) Then
+                            If CDbl(ws.Cells(r, 8).Value) > 1000 Then oStart = CDate(CDbl(ws.Cells(r, 8).Value))
+                        End If
+                        If oStart > 0 Then
+                            oEnd = ProcEndAtRow(ws, r)
+                            If oEnd > 0 Then
+                                If startDt < oEnd And oStart < endDt Then
+                                    sid = Trim$(CStr(ws.Cells(r, 1).Value))
+                                    sord = Trim$(CStr(ws.Cells(r, 2).Value))
+                                    If Len(sid) = 0 Then sid = "стр. " & r
+                                    If Len(sord) > 0 Then sid = sid & " (заказ " & sord & ")"
+                                    If Len(parts) > 0 Then parts = parts & vbCrLf
+                                    parts = parts & "  - " & sid & ": " & _
+                                    Format$(oStart, "dd.mm hh:mm") & " - " & _
+                                    Format$(oEnd, "dd.mm hh:mm")
+                                End If
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next r
+    ProcConflicts = parts
 End Function
 
 ' ---------- выходные и праздники ----------
@@ -666,7 +879,7 @@ Public Function IsDayOff(ByVal dt As Date, ByVal hol As Object) As Boolean
         Exit Function
     End If
     If hol Is Nothing Then Exit Function
-    If hol.Exists(CStr(DateOnlyKey(dt))) Then IsDayOff = True
+    If hol.exists(CStr(DateOnlyKey(dt))) Then IsDayOff = True
 End Function
 
 ' Цвет кода графика
@@ -778,24 +991,85 @@ Public Function ProcColorIndex(ByVal r As Long) As Long
     End If
 End Function
 
-' Записать номер цвета и залить клетку «Цвет»
+' Store the palette index for the engine, but hide its numeric display.
+' ВАЖНО: вызывается и из Worksheet_Change, и из расчёта. Запись в ячейку
+' при включённых событиях снова будит Worksheet_Change, а тот перерисовывает
+' Гант (около 10 секунд на каждый вызов). Поэтому:
+'   1) если значение и формат уже такие, ничего не пишем;
+'   2) события и обновление экрана выключаем и возвращаем как было.
 Public Sub ApplyProcColor(ByVal r As Long, ByVal idx As Long)
     Dim ws As Worksheet
+    Dim prevEvents As Boolean, prevScreen As Boolean
     If r < 4 Then Exit Sub
     If idx < 1 Or idx > PaletteSize() Then idx = 1
     Set ws = ShByName(SH_PROC)
     If ws Is Nothing Then Exit Sub
+
+    With ws.Cells(r, 12)
+        If HasVal(.Value) Then
+            If IsNumeric(.Value) Then
+                If CLng(Val(CStr(.Value))) = idx Then
+                    If .Interior.Pattern = xlNone Then
+                        If .Interior.Color = PaletteColor(idx) Then Exit Sub
+                    End If
+                End If
+            End If
+        End If
+    End With
+
+    prevEvents = Application.EnableEvents
+    prevScreen = Application.ScreenUpdating
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
     With ws.Cells(r, 12)
         .Value = idx
-        .NumberFormat = "0"
+        .NumberFormat = ";;;"
         .HorizontalAlignment = xlCenter
+        ' сначала убираем возможный узор (например, от прежнего ремонта),
+        ' иначе наклонные линии останутся поверх обычного цвета
+        .Interior.Pattern = xlNone
         .Interior.Color = PaletteColor(idx)
     End With
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
 End Sub
 
 ' Если цвет не задан — поставить случайный из палитры
+
+' Цвет ремонта в столбце «Цвет»: чёрный фон + наклонные жёлтые линии.
+' Флаги приложения возвращаем как были: эту процедуру зовут из расчёта,
+' где события уже выключены, и включать их обратно нельзя.
+Public Sub EnsureRepairColor(ByVal r As Long)
+    Dim c As Range
+    Dim prevEvents As Boolean, prevScreen As Boolean
+    If r < 4 Then Exit Sub
+    Set c = ShByName(SH_PROC).Cells(r, 12)
+    If c Is Nothing Then Exit Sub
+    prevEvents = Application.EnableEvents
+    prevScreen = Application.ScreenUpdating
+    Application.EnableEvents = False
+    Application.ScreenUpdating = False
+    c.Interior.Pattern = xlNone
+    c.Interior.Color = RGB(0, 0, 0)
+    c.Interior.Pattern = xlPatternDown
+    c.Interior.PatternColor = RGB(255, 217, 0)
+    c.NumberFormat = ";;;"
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
+End Sub
+' Красит ячейку «Цвет» по индексу палитры из самой строки.
+' Если индекса нет — выдаёт случайный. Вызывается и после сортировки,
+' Красит ячейку «Цвет» по индексу палитры из самой строки.
+' Если индекса нет — выдаёт случайный. Вызывается и после сортировки,
+' чтобы цвет переезжал вместе со строкой.
+' У ремонта своя раскраска — её не перебиваем палитрой.
 Public Sub EnsureProcColor(ByVal r As Long)
     Dim idx As Long
+    If r < 4 Then Exit Sub
+    If IsRepairRow(ShByName(SH_PROC), r) Then
+        EnsureRepairColor r
+        Exit Sub
+    End If
     idx = ProcColorIndex(r)
     If idx = 0 Then idx = RandomColorIndex()
     ApplyProcColor r, idx
@@ -855,7 +1129,7 @@ Public Function FirstUnstaffed(ByVal a As Date, ByVal b As Date, _
             For j = 1 To nSh
                 ov = ShiftOverlap(a, b, d, shifts(j))
                 If ov > 0.0001 Then
-                    If AsDbl(avail(DateKey(d) & "|" & shifts(j).Code)) <= 0.001 Then
+                    If AsDbl(avail(DateKey(d) & "|" & shifts(j).code)) <= 0.001 Then
                         cand = d + shifts(j).StartMin / 1440#
                         If cand < a Then cand = a
                         If best = 0 Or cand < best Then
@@ -883,7 +1157,7 @@ End Function
 Public Function TrailingNumber(ByVal s As String) As Long
     Dim i As Long, digits As String, ch As String
     For i = Len(s) To 1 Step -1
-        ch = Mid$(s, i, 1)
+        ch = mId$(s, i, 1)
         If ch >= "0" And ch <= "9" Then
             digits = ch & digits
         Else
@@ -957,3 +1231,9 @@ Public Sub EnsureProcId(ByVal r As Long)
         End If
     End If
 End Sub
+
+
+
+
+
+

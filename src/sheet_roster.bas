@@ -25,7 +25,7 @@ Private Sub Worksheet_Change(ByVal Target As Range)
             code = ShiftCodeFromCell(c.Value)
             colr = -1
             For i = 1 To nSh
-                If shifts(i).Code = code Then
+                If shifts(i).code = code Then
                     colr = shifts(i).Color
                     Exit For
                 End If
@@ -63,5 +63,12 @@ Private Sub Worksheet_BeforeDoubleClick(ByVal Target As Range, Cancel As Boolean
         Target.Select
         SendKeys "%{DOWN}", False
     End If
+    On Error GoTo 0
+End Sub
+
+' При открытии рабочего графика показываем первый день текущего месяца.
+Private Sub Worksheet_Activate()
+    On Error Resume Next
+    ScrollRosterToCurrentMonth
     On Error GoTo 0
 End Sub

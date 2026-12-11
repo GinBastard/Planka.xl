@@ -1,21 +1,45 @@
-﻿Option Explicit
+Option Explicit
+
+Public gProcListRow As Long
 
 Public Sub RunAll()
     On Error GoTo EH
+    Dim prevScreen As Boolean, prevEvents As Boolean
+    Dim prevCalc As XlCalculation, prevSuppress As Boolean
+
+    ' Запоминаем состояние приложения: расчёт зовут и из форм, и из кнопок.
+    prevScreen = True
+    prevEvents = True
+    prevCalc = xlCalculationAutomatic
+    prevSuppress = gSuppressRedraw
+    prevScreen = Application.ScreenUpdating
+    prevEvents = Application.EnableEvents
+    prevCalc = Application.Calculation
+
     Application.ScreenUpdating = False
     Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
+    ' Пока идёт расчёт, лист «Процессы» не должен перерисовывать Гант
+    ' на каждую запись в ячейку — иначе каждая запись стоит около 10 секунд.
+    gSuppressRedraw = True
 
+    UpdatePlanningHorizon
     If Compute() Then
+        HighlightCompletedProcesses
         DrawGantt
     End If
 
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    gSuppressRedraw = prevSuppress
+    Application.Calculation = prevCalc
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     Exit Sub
 
 EH:
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    gSuppressRedraw = prevSuppress
+    Application.Calculation = prevCalc
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     MsgBox "Ошибка: " & Err.Description, vbCritical, "Планировщик"
 End Sub
 
@@ -84,13 +108,14 @@ Public Sub AddProc()
     If ws Is Nothing Then Exit Sub
     If ActiveSheet.Name <> SH_PROC Then ws.Activate
     gProcEditRow = 0
+    gProcCommentOnly = False
     frmProc.Show
     Exit Sub
 EH:
     MsgBox "Не удалось открыть форму процесса: " & Err.Description, vbExclamation, "Процесс"
 End Sub
 
-' Изменить процесс в строке, где стоит курсор
+' Изменение строки: для ремонта открывается форма ремонта, для процесса — форма процесса.
 Public Sub EditProc()
     On Error GoTo EH
     Dim ws As Worksheet, r As Long
@@ -99,19 +124,27 @@ Public Sub EditProc()
     If ActiveSheet.Name <> SH_PROC Then ws.Activate
     r = Selection.Cells(1, 1).Row
     If r < 4 Then
-        MsgBox "Поставьте курсор на строку процесса и нажмите «Изменить».", vbInformation, "Процесс"
+        MsgBox "Выделите строку процесса в списке <Процессы>.", vbInformation, "Процессы"
+        Exit Sub
+    End If
+    If IsRepairRow(ws, r) Then
+        ShowRepairForm r
         Exit Sub
     End If
     gProcEditRow = r
+    gProcCommentOnly = IsProcessLockedByCompletion(ws, r, False)
+    gProcPresetLine = ""
+    gProcPresetStart = 0
+    gProcPresetAuto = True
     frmProc.Show
     Exit Sub
 EH:
-    MsgBox "Не удалось открыть форму процесса: " & Err.Description, vbExclamation, "Процесс"
+    MsgBox "Не удалось открыть процесс: " & Err.Description, vbExclamation, "Процессы"
 End Sub
 
 ' Красит выделенный диапазон «Графика» выбранным кодом.
 ' Работает пакетно: значения — одной операцией, заливка — участками одного цвета,
-' поэтому большой выделенный блок (несколько сотрудников × несколько дней) ставится быстро.
+' поэтому большой выделенный блок (несколько сотрудников ? несколько дней) ставится быстро.
 Public Sub MarkSel(ByVal code As String)
     On Error GoTo EH
     Dim ws As Worksheet, area As Range
@@ -125,7 +158,7 @@ Public Sub MarkSel(ByVal code As String)
     colr = 0
     isShift = False
     For i = 1 To nSh
-        If shifts(i).Code = NormCode(code) Then
+        If shifts(i).code = NormCode(code) Then
             colr = shifts(i).Color
             isShift = True
         End If
@@ -137,7 +170,7 @@ Public Sub MarkSel(ByVal code As String)
     Application.Calculation = xlCalculationManual
     On Error GoTo EH
 
-    For Each area In Selection.Areas
+    For Each area In Selection.areas
         r0 = area.Row
         c0 = area.Column
         r1 = area.Row + area.Rows.Count - 1
@@ -212,17 +245,17 @@ Private Sub PaintBlock(ByVal ws As Worksheet, ByVal r0 As Long, ByVal r1 As Long
         Else
             key = "WORK"
         End If
-        If parts.Exists(key) Then
+        If parts.exists(key) Then
             parts(key) = parts(key) & "," & CStr(c)
         Else
             parts(key) = CStr(c)
         End If
     Next c
 
-    If parts.Exists("WORK") Then
+    If parts.exists("WORK") Then
         ApplyCols ws, parts("WORK"), r0, r1, RGB(242, 242, 242)
     End If
-    If parts.Exists("OFF") Then
+    If parts.exists("OFF") Then
         ApplyCols ws, parts("OFF"), r0, r1, OffDayColor()
     End If
 End Sub
@@ -255,7 +288,7 @@ Public Sub ClearSel()
     Set hol = HolidaysCache()
     Application.ScreenUpdating = False
     Application.EnableEvents = False
-    For Each area In Selection.Areas
+    For Each area In Selection.areas
         r0 = area.Row
         c0 = area.Column
         r1 = area.Row + area.Rows.Count - 1
@@ -295,6 +328,9 @@ Public Function SyncRoster() As Long
     lastR = LastRowOf(wsR, 2)
     If LastRowOf(wsR, 1) > lastR Then lastR = LastRowOf(wsR, 1)
     If lastR < 3 Then lastR = 3
+    Dim prevScreen As Boolean, prevEvents As Boolean
+    prevScreen = Application.ScreenUpdating
+    prevEvents = Application.EnableEvents
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     For r = 4 To lastE
@@ -305,7 +341,7 @@ Public Function SyncRoster() As Long
     Set keepData = CreateObject("Scripting.Dictionary")
     For rr = 4 To lastR
         oldId = NormCode(CStr(wsR.Cells(rr, 1).Value))
-        If Len(oldId) > 0 And employeeIds.Exists(oldId) Then
+        If Len(oldId) > 0 And employeeIds.exists(oldId) Then
             keepData(oldId) = wsR.Range(wsR.Cells(rr, ROSTER_FIRST_DAY), _
                 wsR.Cells(rr, ROSTER_FIRST_DAY + days - 1)).Value
         End If
@@ -313,7 +349,7 @@ Public Function SyncRoster() As Long
     For rr = lastR To 4 Step -1
         oldId = NormCode(CStr(wsR.Cells(rr, 1).Value))
         If Len(oldId) > 0 Then
-            If Not employeeIds.Exists(oldId) Then wsR.Rows(rr).Delete
+            If Not employeeIds.exists(oldId) Then wsR.Rows(rr).Delete
         End If
     Next rr
 
@@ -333,7 +369,7 @@ Public Function SyncRoster() As Long
             team = Trim$(CStr(wsE.Cells(r, 4).Value))
             shop = Trim$(CStr(wsE.Cells(r, 5).Value))
             If Len(shop) = 0 Then shop = ShopForTeam(team)
-            If rosterRows.Exists(NormCode(id)) Then
+            If rosterRows.exists(NormCode(id)) Then
                 dst = CLng(rosterRows(NormCode(id)))
             Else
                 lastR = lastR + 1
@@ -351,7 +387,7 @@ Public Function SyncRoster() As Long
             wsR.Cells(dst, ROSTER_SHIFT_COL).Value = team
             wsR.Cells(dst, ROSTER_SHOP_COL).Value = shop
             PaintTeamCell wsR.Cells(dst, ROSTER_SHIFT_COL), team
-            If keepData.Exists(NormCode(id)) Then
+            If keepData.exists(NormCode(id)) Then
                 dayData = keepData(NormCode(id))
                 If IsArray(dayData) Then
                     For dayIdx = 1 To days
@@ -362,13 +398,13 @@ Public Function SyncRoster() As Long
         End If
     Next r
 
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     SyncRoster = added
     Exit Function
 EH:
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     SyncRoster = added
 End Function
 
@@ -392,7 +428,6 @@ Public Sub AddProduct()
     If ws Is Nothing Then Exit Sub
     If ActiveSheet.Name <> SH_PROD Then ws.Activate
     gProdEditRow = 0
-    gProdBaseRow = 0
     frmProduct.Show
 End Sub
 
@@ -487,32 +522,47 @@ Public Sub SortProcesses()
     On Error GoTo EH
     Dim ws As Worksheet, last As Long, r As Long, n As Long, i As Long, j As Long
     Dim rows() As Long, keys() As Double, tmp As Long, tk As Double
+    Dim stColor() As Long, stFont() As Long, stFill() As Boolean
     Set ws = ShByName(SH_PROC)
     If ws Is Nothing Then Exit Sub
+    If ActiveSheet.Name <> SH_PROC Then ws.Activate
     last = LastProcRow(ws)
     If last < 4 Then Exit Sub
 
     n = 0
     ReDim rows(1 To last - 3)
     ReDim keys(1 To last - 3)
+    ReDim stColor(1 To last - 3)
+    ReDim stFont(1 To last - 3)
+    ReDim stFill(1 To last - 3)
     For r = 4 To last
         If HasVal(ws.Cells(r, 4).Value) Or HasVal(ws.Cells(r, 5).Value) Then
             n = n + 1
             rows(n) = r
             keys(n) = ProcStartKey(ws.Cells(r, 8).Value)
+            stColor(n) = ws.Cells(r, 16).Interior.Color
+            stFont(n) = ws.Cells(r, 16).Font.Color
+            stFill(n) = (ws.Cells(r, 16).Interior.Pattern <> xlNone)
         End If
     Next r
     If n < 2 Then Exit Sub
 
     ' сортировка вставками по ключу (процессы без даты — в конец)
+    Dim tkC As Long, tkF As Long, tkFll As Boolean
     For i = 2 To n
         tmp = rows(i)
         tk = keys(i)
+        tkC = stColor(i)
+        tkF = stFont(i)
+        tkFll = stFill(i)
         j = i - 1
         Do While j >= 1
             If keys(j) > tk Then
                 rows(j + 1) = rows(j)
                 keys(j + 1) = keys(j)
+                stColor(j + 1) = stColor(j)
+                stFont(j + 1) = stFont(j)
+                stFill(j + 1) = stFill(j)
                 j = j - 1
             Else
                 Exit Do
@@ -520,26 +570,41 @@ Public Sub SortProcesses()
         Loop
         rows(j + 1) = tmp
         keys(j + 1) = tk
+        stColor(j + 1) = tkC
+        stFont(j + 1) = tkF
+        stFill(j + 1) = tkFll
     Next i
 
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Dim buf As Variant, outArr As Variant
-    ReDim buf(1 To n, 1 To 17)
-    ReDim outArr(1 To n, 1 To 17)
+    ReDim buf(1 To n, 1 To 23)
+    ReDim outArr(1 To n, 1 To 23)
     For i = 1 To n
-        buf = ws.Range(ws.Cells(rows(i), 1), ws.Cells(rows(i), 17)).Value
-        For j = 1 To 17
+        buf = ws.Range(ws.Cells(rows(i), 1), ws.Cells(rows(i), 23)).Value
+        For j = 1 To 23
             outArr(i, j) = buf(1, j)
         Next j
     Next i
-    ws.Range(ws.Cells(4, 1), ws.Cells(3 + n, 17)).Value = outArr
-    ' Удаляем остаток старых строк, иначе после уплотнения списка процессы
-    ' в хвосте дублировались бы.
+    ws.Range(ws.Cells(4, 1), ws.Cells(3 + n, 23)).Value = outArr
     If 4 + n <= last Then
-        ws.Range(ws.Cells(4 + n, 1), ws.Cells(last, 17)).ClearContents
+        ws.Range(ws.Cells(4 + n, 1), ws.Cells(last, 23)).ClearContents
         ws.Range(ws.Cells(4 + n, 16), ws.Cells(last, 16)).Interior.Pattern = xlNone
+        ws.Range(ws.Cells(4 + n, 12), ws.Cells(last, 12)).Interior.Pattern = xlNone
     End If
+    ' фон «Статуса» переезжает вместе со своей строкой
+    For i = 1 To n
+        With ws.Cells(3 + i, 16)
+            If stFill(i) Then
+                .Interior.Color = stColor(i)
+            Else
+                .Interior.Pattern = xlNone
+            End If
+            .Font.Color = stFont(i)
+        End With
+    Next i
+    ' ячейка «Цвет» тоже переезжает: красим по индексу палитры из строки
+    RepaintProcColors ws, 4, 3 + n
     Application.EnableEvents = True
     Application.ScreenUpdating = True
     ws.Cells(4, 1).Select
@@ -557,8 +622,10 @@ Public Sub SortProcByLine()
     Dim ws As Worksheet, last As Long, r As Long, n As Long, i As Long, j As Long
     Dim rows() As Long, keys() As Double, lineKeys() As String
     Dim tmp As Long, tk As Double, tmpS As String
+    Dim stColor() As Long, stFont() As Long, stFill() As Boolean
     Set ws = ShByName(SH_PROC)
     If ws Is Nothing Then Exit Sub
+    If ActiveSheet.Name <> SH_PROC Then ws.Activate
     last = LastProcRow(ws)
     If last < 4 Then Exit Sub
 
@@ -566,6 +633,9 @@ Public Sub SortProcByLine()
     ReDim rows(1 To last - 3)
     ReDim keys(1 To last - 3)
     ReDim lineKeys(1 To last - 3)
+    ReDim stColor(1 To last - 3)
+    ReDim stFont(1 To last - 3)
+    ReDim stFill(1 To last - 3)
     For r = 4 To last
         If HasVal(ws.Cells(r, 4).Value) Or HasVal(ws.Cells(r, 5).Value) Then
             n = n + 1
@@ -577,20 +647,30 @@ Public Sub SortProcByLine()
                 lineKeys(n) = "0" & lineKeys(n)
             End If
             keys(n) = ProcStartKey(ws.Cells(r, 8).Value)
+            stColor(n) = ws.Cells(r, 16).Interior.Color
+            stFont(n) = ws.Cells(r, 16).Font.Color
+            stFill(n) = (ws.Cells(r, 16).Interior.Pattern <> xlNone)
         End If
     Next r
     If n < 2 Then Exit Sub
 
+    Dim tkC As Long, tkF As Long, tkFll As Boolean
     For i = 2 To n
         tmp = rows(i)
         tk = keys(i)
         tmpS = lineKeys(i)
+        tkC = stColor(i)
+        tkF = stFont(i)
+        tkFll = stFill(i)
         j = i - 1
         Do While j >= 1
             If lineKeys(j) > tmpS Or (lineKeys(j) = tmpS And keys(j) > tk) Then
                 rows(j + 1) = rows(j)
                 keys(j + 1) = keys(j)
                 lineKeys(j + 1) = lineKeys(j)
+                stColor(j + 1) = stColor(j)
+                stFont(j + 1) = stFont(j)
+                stFill(j + 1) = stFill(j)
                 j = j - 1
             Else
                 Exit Do
@@ -599,24 +679,41 @@ Public Sub SortProcByLine()
         rows(j + 1) = tmp
         keys(j + 1) = tk
         lineKeys(j + 1) = tmpS
+        stColor(j + 1) = tkC
+        stFont(j + 1) = tkF
+        stFill(j + 1) = tkFll
     Next i
 
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     Dim buf As Variant, outArr As Variant
-    ReDim buf(1 To n, 1 To 17)
-    ReDim outArr(1 To n, 1 To 17)
+    ReDim buf(1 To n, 1 To 23)
+    ReDim outArr(1 To n, 1 To 23)
     For i = 1 To n
-        buf = ws.Range(ws.Cells(rows(i), 1), ws.Cells(rows(i), 17)).Value
-        For j = 1 To 17
+        buf = ws.Range(ws.Cells(rows(i), 1), ws.Cells(rows(i), 23)).Value
+        For j = 1 To 23
             outArr(i, j) = buf(1, j)
         Next j
     Next i
-    ws.Range(ws.Cells(4, 1), ws.Cells(3 + n, 17)).Value = outArr
+    ws.Range(ws.Cells(4, 1), ws.Cells(3 + n, 23)).Value = outArr
     If 4 + n <= last Then
-        ws.Range(ws.Cells(4 + n, 1), ws.Cells(last, 17)).ClearContents
+        ws.Range(ws.Cells(4 + n, 1), ws.Cells(last, 23)).ClearContents
         ws.Range(ws.Cells(4 + n, 16), ws.Cells(last, 16)).Interior.Pattern = xlNone
+        ws.Range(ws.Cells(4 + n, 12), ws.Cells(last, 12)).Interior.Pattern = xlNone
     End If
+    ' фон «Статуса» переезжает вместе со своей строкой
+    For i = 1 To n
+        With ws.Cells(3 + i, 16)
+            If stFill(i) Then
+                .Interior.Color = stColor(i)
+            Else
+                .Interior.Pattern = xlNone
+            End If
+            .Font.Color = stFont(i)
+        End With
+    Next i
+    ' ячейка «Цвет» тоже переезжает: красим по индексу палитры из строки
+    RepaintProcColors ws, 4, 3 + n
     Application.EnableEvents = True
     Application.ScreenUpdating = True
     ws.Cells(4, 1).Select
@@ -637,6 +734,10 @@ Public Sub DeleteProc()
     r = Selection.Cells(1, 1).Row
     If r < 4 Or Not HasVal(ws.Cells(r, 4).Value) Then
         MsgBox "Выделите строку процесса.", vbInformation, "Процесс"
+        Exit Sub
+    End If
+    If IsProcessLockedByCompletion(ws, r) Then
+        MsgBox "Завершённый процесс нельзя удалить.", vbInformation, "Процесс"
         Exit Sub
     End If
     id = Trim$(CStr(ws.Cells(r, 1).Value))
@@ -697,10 +798,13 @@ EH:
     MsgBox "Не удалось обновить и пересчитать: " & Err.Description, vbExclamation, "График смен"
 End Sub
 
-' Перерисовать «Гант», если он уже нарисован
+' Перерисовываем Гант только по прямой просьбе пользователя.
+' Во время массового расчёта и сортировок флаг gSuppressRedraw запрещает это:
+' иначе каждая запись в ячейку «Процессы» запускает полную отрисовку (~10 сек).
 Public Sub RefreshGanttIfDrawn()
     Dim wsG As Worksheet
     On Error Resume Next
+    If gSuppressRedraw Then Exit Sub
     Set wsG = ShByName(SH_GANTT)
     If wsG Is Nothing Then Exit Sub
     If InStr(1, CStr(wsG.Cells(1, 1).Value), "Диаграмма") > 0 Then
@@ -810,7 +914,7 @@ Public Sub DeleteHoliday(Optional ByVal NoAsk As Boolean = False)
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     For r = LastRowOf(ws, 1) To 4 Step -1
-        If del.Exists(r) Then ws.Rows(r).Delete
+        If del.exists(r) Then ws.Rows(r).Delete
     Next r
     Application.EnableEvents = True
     Application.ScreenUpdating = True
@@ -838,6 +942,9 @@ End Sub
 Public Sub RepaintRoster()
     On Error GoTo EH
     Dim ws As Worksheet
+    Dim prevEvents As Boolean, prevScreen As Boolean
+    prevEvents = Application.EnableEvents
+    prevScreen = Application.ScreenUpdating
     Set ws = ShByName(SH_ROSTER)
     If ws Is Nothing Then Exit Sub
 
@@ -850,7 +957,7 @@ Public Sub RepaintRoster()
     Dim days As Long, c As Long, r As Long, last As Long
     Dim i As Long, dt As Date, code As String, colr As Long, idx As Long
     Dim dayCol As Long, dayOff As Boolean, firstDay As Long, lastDay As Long
-    Dim act As Object
+    Dim act As Object, isActive As Boolean, baseName As String, empId As String
     days = HorizonDays()
     If days < 1 Then days = 1
 
@@ -866,7 +973,7 @@ Public Sub RepaintRoster()
     For c = firstDay To lastDay
         If IsDate(ws.Cells(3, c).Value) Then
             dt = CDate(ws.Cells(3, c).Value)
-            ws.Cells(2, c).Value = Weekday(dt, vbMonday)
+            ws.Cells(2, c).Value = WeekdayShort(dt)
             With ws.Cells(3, c)
                 .Font.Bold = True
                 .Font.Size = 8
@@ -890,21 +997,40 @@ Public Sub RepaintRoster()
     If LastRowOf(ws, 1) > last Then last = LastRowOf(ws, 1)
     For r = 4 To last
         If HasVal(ws.Cells(r, 1).Value) Then
+            empId = NormCode(CStr(ws.Cells(r, 1).Value))
+            isActive = act.exists(empId)
+            baseName = Trim$(CStr(ws.Cells(r, 2).Value))
+            baseName = Replace(baseName, " (Н/А)", "", 1, -1, vbTextCompare)
+            ws.Cells(r, 2).Value = baseName & IIf(isActive, "", " (Н/А)")
             code = Trim$(CStr(ws.Cells(r, 3).Value))
             PaintTeamCell ws.Cells(r, 3), code
-            If Not act.Exists(NormCode(CStr(ws.Cells(r, 1).Value))) Then
-                ws.Cells(r, 2).Font.Color = RGB(150, 150, 150)
+            If Not isActive Then
+                With ws.Range(ws.Cells(r, 1), ws.Cells(r, 4))
+                    .Interior.Color = RGB(96, 96, 96)
+                    .Font.Color = RGB(255, 255, 255)
+                End With
+                ws.Cells(r, 2).Font.Bold = True
             Else
-                ws.Cells(r, 2).Font.Color = RGB(0, 0, 0)
+                ws.Cells(r, 2).Font.Bold = False
+                ws.Range(ws.Cells(r, 1), ws.Cells(r, 2)).Interior.Pattern = xlNone
+                ws.Cells(r, 4).Interior.Pattern = xlNone
+                ws.Range(ws.Cells(r, 1), ws.Cells(r, 4)).Font.Color = RGB(0, 0, 0)
             End If
             For c = firstDay To lastDay
                 If IsDate(ws.Cells(3, c).Value) Then
                     dt = CDate(ws.Cells(3, c).Value)
                     dayOff = IsDayOff(dt, hol)
                     code = ShiftCodeFromCell(ws.Cells(r, c).Value)
+                    If Not isActive Then
+                        ws.Cells(r, c).Interior.Color = RGB(96, 96, 96)
+                        ws.Cells(r, c).Font.Color = RGB(255, 255, 255)
+                        GoTo NextRosterDay
+                    End If
+                    ' Сотрудника снова сделали активным: вернуть чёрный шрифт
+                    ws.Cells(r, c).Font.Color = RGB(0, 0, 0)
                     colr = -1
                     For i = 1 To nSh
-                        If shifts(i).Code = code Then
+                        If shifts(i).code = code Then
                             colr = shifts(i).Color
                             Exit For
                         End If
@@ -928,17 +1054,18 @@ Public Sub RepaintRoster()
                             ws.Cells(r, c).Interior.Color = RGB(242, 242, 242)
                         End If
                     End If
+NextRosterDay:
                 End If
             Next c
         End If
     Next r
 
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     Exit Sub
 EH:
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
 End Sub
 
 Public Sub GoProcesses()
@@ -950,5 +1077,949 @@ End Sub
 Public Sub GoGantt()
     On Error Resume Next
     ShByName(SH_GANTT).Activate
+    On Error GoTo 0
+End Sub
+
+' Keeps the visible roster rolling from this month through the next two months.
+Public Sub UpdatePlanningHorizon()
+    On Error GoTo EH
+    Dim ws As Worksheet, wsSet As Worksheet, wsHist As Worksheet
+    Dim d0 As Date, dEnd As Date, days As Long, oldLastCol As Long, newLastCol As Long
+    Dim lastRow As Long, r As Long, c As Long, dt As Date, empId As String, shiftCode As String
+    Dim valuesByDate As Object, archived As Object, key As String, histLast As Long
+    Dim wd As Variant, prevSheet As Object, prevCell As Range
+    Dim changed As Boolean, v As Variant
+
+    Set ws = ShByName(SH_ROSTER)
+    Set wsSet = ShByName(SH_SET)
+    If ws Is Nothing Or wsSet Is Nothing Then Exit Sub
+    d0 = DateSerial(Year(Date), Month(Date), 1)
+    dEnd = DateSerial(Year(d0), Month(d0) + 3, 1)
+    days = DateDiff("d", d0, dEnd)
+    newLastCol = ROSTER_FIRST_DAY + days - 1
+
+    changed = True
+    If IsDate(wsSet.Range("B3").Value) Then
+        If CDate(wsSet.Range("B3").Value) = d0 And AsLng(wsSet.Range("B4").Value) = days Then changed = False
+    End If
+    If Not changed Then
+        For c = ROSTER_FIRST_DAY To newLastCol
+            If Not IsDate(ws.Cells(3, c).Value) Then changed = True: Exit For
+            If CDate(ws.Cells(3, c).Value) <> d0 + c - ROSTER_FIRST_DAY Then changed = True: Exit For
+        Next c
+    End If
+
+    wsSet.Range("B3").Value = d0
+    wsSet.Range("B3").NumberFormat = "dd.mm.yyyy"
+    wsSet.Range("B4").Value = days
+    wsSet.Range("B5").Value = "30 мин"
+    If Not changed Then
+        EnsureRosterMonthHeaders ws, d0, days
+        RepaintRoster
+        Exit Sub
+    End If
+
+    Set valuesByDate = CreateObject("Scripting.Dictionary")
+    Set archived = CreateObject("Scripting.Dictionary")
+    Set wsHist = ShByName("История графика")
+    If wsHist Is Nothing Then
+        Set wsHist = ThisWorkbook.Worksheets.Add(After:=ThisWorkbook.Worksheets(ThisWorkbook.Worksheets.Count))
+        wsHist.Name = "История графика"
+        wsHist.Cells(1, 1).Value = "ID сотрудника"
+        wsHist.Cells(1, 2).Value = "Дата"
+        wsHist.Cells(1, 3).Value = "Смена"
+        wsHist.Cells(1, 4).Value = "Цех на дату"
+        wsHist.Range("A1:D1").Font.Bold = True
+    End If
+
+    histLast = LastRowOf(wsHist, 1)
+    For r = 2 To histLast
+        If HasVal(wsHist.Cells(r, 1).Value) And IsDate(wsHist.Cells(r, 2).Value) Then
+            key = NormCode(CStr(wsHist.Cells(r, 1).Value)) & "|" & CStr(CLng(CDate(wsHist.Cells(r, 2).Value)))
+            archived(key) = r
+        End If
+    Next r
+
+    oldLastCol = ws.Cells(3, ws.Columns.Count).End(xlToLeft).Column
+    If oldLastCol < ROSTER_FIRST_DAY Then oldLastCol = ROSTER_FIRST_DAY - 1
+    lastRow = LastRowOf(ws, 1)
+    If LastRowOf(ws, 2) > lastRow Then lastRow = LastRowOf(ws, 2)
+    For c = ROSTER_FIRST_DAY To oldLastCol
+        v = ws.Cells(3, c).Value
+        If IsDate(v) Then
+            dt = CDate(v)
+            For r = 4 To lastRow
+                empId = Trim$(CStr(ws.Cells(r, 1).Value))
+                shiftCode = Trim$(CStr(ws.Cells(r, c).Value))
+                If Len(empId) > 0 And Len(shiftCode) > 0 Then
+                    key = NormCode(empId) & "|" & CStr(CLng(dt))
+                    If dt < d0 Then
+                        If Not archived.exists(key) Then
+                            histLast = LastRowOf(wsHist, 1) + 1
+                            If histLast < 2 Then histLast = 2
+                            wsHist.Cells(histLast, 1).Value = empId
+                            wsHist.Cells(histLast, 2).Value = dt
+                            wsHist.Cells(histLast, 2).NumberFormat = "dd.mm.yyyy"
+                            wsHist.Cells(histLast, 3).Value = shiftCode
+                            wsHist.Cells(histLast, 4).Value = ws.Cells(r, ROSTER_SHOP_COL).Value
+                            archived(key) = histLast
+                        End If
+                    ElseIf dt < dEnd Then
+                        valuesByDate(key) = shiftCode
+                    End If
+                End If
+            Next r
+        End If
+    Next c
+
+    ' All dates that remain in the visible window are restored by employee/date,
+    ' not by their previous column number.
+    If oldLastCol >= ROSTER_FIRST_DAY Then
+        ws.Range(ws.Cells(2, ROSTER_FIRST_DAY), ws.Cells(lastRow, oldLastCol)).ClearContents
+    End If
+    If newLastCol > oldLastCol Then
+        ws.Range(ws.Cells(2, oldLastCol + 1), ws.Cells(lastRow, newLastCol)).ClearContents
+    End If
+    wd = Split("Пн,Вт,Ср,Чт,Пт,Сб,Вс", ",")
+    For c = 0 To days - 1
+        dt = d0 + c
+        ws.Cells(2, ROSTER_FIRST_DAY + c).Value = wd(Weekday(dt, vbMonday) - 1)
+        ws.Cells(3, ROSTER_FIRST_DAY + c).Value = dt
+        ws.Cells(3, ROSTER_FIRST_DAY + c).NumberFormat = "dd.mm"
+    Next c
+    For r = 4 To lastRow
+        empId = Trim$(CStr(ws.Cells(r, 1).Value))
+        If Len(empId) > 0 Then
+            For c = 0 To days - 1
+                dt = d0 + c
+                key = NormCode(empId) & "|" & CStr(CLng(dt))
+                If valuesByDate.exists(key) Then ws.Cells(r, ROSTER_FIRST_DAY + c).Value = valuesByDate(key)
+            Next c
+        End If
+    Next r
+    EnsureRosterMonthHeaders ws, d0, days
+    ws.Range(ws.Cells(1, ROSTER_FIRST_DAY), ws.Cells(lastRow, newLastCol)).Columns.ColumnWidth = 6.5
+    RepaintRoster
+    ScrollRosterToCurrentMonth
+    Exit Sub
+EH:
+    MsgBox "Не удалось обновить горизонт графика смен: " & Err.Description & vbCrLf & _
+           "Рабочие смены не следует удалять вручную; проверьте лист «История графика».", _
+           vbExclamation, "Горизонт планирования"
+End Sub
+
+' Month labels above the date row without merging cells.
+Private Sub EnsureRosterMonthHeaders(ByVal ws As Worksheet, ByVal d0 As Date, ByVal days As Long)
+    Dim monthNames As Variant, c As Long, firstCol As Long, lastCol As Long
+    Dim dt As Date, monthStart As Date, caption As String
+    If ws Is Nothing Or days < 1 Then Exit Sub
+    monthNames = Split("Январь,Февраль,Март,Апрель,Май,Июнь,Июль,Август,Сентябрь,Октябрь,Ноябрь,Декабрь", ",")
+    ws.Range(ws.Cells(1, ROSTER_FIRST_DAY), ws.Cells(1, ROSTER_FIRST_DAY + days - 1)).ClearContents
+    firstCol = ROSTER_FIRST_DAY
+    monthStart = DateSerial(Year(d0), Month(d0), 1)
+    For c = 1 To days + 1
+        If c <= days Then
+            dt = d0 + c - 1
+        Else
+            dt = DateSerial(Year(d0), Month(d0) + 3, 1)
+        End If
+        If c > days Or Month(dt) <> Month(monthStart) Or Year(dt) <> Year(monthStart) Then
+            lastCol = ROSTER_FIRST_DAY + c - 2
+            caption = CStr(monthNames(Month(monthStart) - 1)) & " " & CStr(Year(monthStart))
+            With ws.Range(ws.Cells(1, firstCol), ws.Cells(1, lastCol))
+                .MergeCells = False
+                .HorizontalAlignment = xlCenterAcrossSelection
+                .VerticalAlignment = xlCenter
+                .Font.Bold = True
+                .Font.Color = RGB(31, 78, 121)
+            End With
+            ws.Cells(1, firstCol).Value = caption
+            If c <= days Then
+                firstCol = ROSTER_FIRST_DAY + c - 1
+                monthStart = DateSerial(Year(dt), Month(dt), 1)
+            End If
+        End If
+    Next c
+    ws.Rows(1).RowHeight = 18
+End Sub
+
+Private Function WeekdayShort(ByVal dt As Date) As String
+    Dim wd As Variant
+    wd = Split("Пн,Вт,Ср,Чт,Пт,Сб,Вс", ",")
+    WeekdayShort = CStr(wd(Weekday(dt, vbMonday) - 1))
+End Function
+
+Public Sub ScrollRosterToCurrentMonth()
+    On Error GoTo EH
+    Dim ws As Worksheet
+    Set ws = ShByName(SH_ROSTER)
+    If ws Is Nothing Then Exit Sub
+    ws.Activate
+    ActiveWindow.FreezePanes = False
+    ws.Cells(4, ROSTER_FIRST_DAY).Select
+    ActiveWindow.FreezePanes = True
+    Application.GoTo ws.Cells(4, ROSTER_FIRST_DAY), True
+    Exit Sub
+EH:
+End Sub
+
+' Завершённые процессы: серая подсветка всей строки, КРОМЕ ячейки «Цвет» (L):
+' цвет процесса остаётся оригинальным. Поэтому правило ставится на два диапазона: A:K и M:W.
+Public Sub HighlightCompletedProcesses()
+    On Error GoTo EH
+    Dim ws As Worksheet, last As Long, sep As String
+    Dim rngA As Range, rngB As Range, rngL As Range
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+    last = LastProcRow(ws)
+    If last < 4 Then Exit Sub
+    sep = Application.International(xlListSeparator)
+    Set rngA = ws.Range("A4:K" & last)
+    Set rngB = ws.Range("M4:W" & last)
+    Set rngL = ws.Range("L4:L" & last)
+
+    If CompletedRuleReady(rngA) Then
+        If CompletedRuleReady(rngB) Then
+            If rngL.FormatConditions.Count = 0 Then Exit Sub
+        End If
+    End If
+
+    ' старые правила могли покрывать A:W целиком — снимаем весь набор
+    ws.Range("A4:W" & last).FormatConditions.Delete
+    ApplyCompletedRule rngA, sep
+    ApplyCompletedRule rngB, sep
+    Exit Sub
+EH:
+    ' Формат — не критичная часть: молча выходим.
+End Sub
+
+' В диапазоне уже стоит наше правило подсветки завершённых?
+Private Function CompletedRuleReady(ByVal rng As Range) As Boolean
+    Dim f As String
+    If rng.FormatConditions.Count <> 1 Then Exit Function
+    On Error Resume Next
+    f = CStr(rng.FormatConditions(1).Formula1)
+    On Error GoTo 0
+    If InStr(1, f, "$W4", vbTextCompare) = 0 Then Exit Function
+    If StrComp(rng.FormatConditions(1).AppliesTo.Address, rng.Address, vbTextCompare) <> 0 Then Exit Function
+    If rng.FormatConditions(1).Interior.Color <> RGB(230, 230, 230) Then Exit Function
+    If rng.FormatConditions(1).Font.Color <> RGB(100, 100, 100) Then Exit Function
+    CompletedRuleReady = True
+End Function
+
+' Ставит одно правило подсветки на указанный диапазон.
+Private Sub ApplyCompletedRule(ByVal rng As Range, ByVal sep As String)
+    Dim fc As FormatCondition
+    ' Русские имена функций: иначе Excel перепишет формулу на _xludf и файл испортится.
+    On Error Resume Next
+    Set fc = rng.FormatConditions.Add(Type:=xlExpression, Formula1:= _
+         "=ИЛИ($W4=1" & sep & "И(ЕЧИСЛО($H4)" & sep & "ЕЧИСЛО($O4)" & sep & _
+         "$H4<ТДАТА()-1" & sep & "$O4<ТДАТА()-1))")
+    On Error GoTo 0
+    If fc Is Nothing Then
+        ' запасной вариант для Excel с английским интерфейсом
+        On Error Resume Next
+        Set fc = rng.FormatConditions.Add(Type:=xlExpression, Formula1:= _
+             "=OR($W4=1" & sep & "AND(ISNUMBER($H4)" & sep & "ISNUMBER($O4)" & sep & _
+             "$H4<NOW()-1" & sep & "$O4<NOW()-1))")
+        On Error GoTo 0
+    End If
+    If Not fc Is Nothing Then
+        fc.Interior.Color = RGB(230, 230, 230)
+        fc.Font.Color = RGB(100, 100, 100)
+    End If
+End Sub
+
+' ---------- контекстные действия диаграммы Ганта ----------
+
+Private Function GanttMacroRef(ByVal procName As String) As String
+    GanttMacroRef = "'" & Replace(ThisWorkbook.Name, "'", "''") & "'!" & procName
+End Function
+
+Private Sub DeletePopupIfExists(ByVal barName As String)
+    On Error Resume Next
+    Application.CommandBars(barName).Delete
+    On Error GoTo 0
+End Sub
+
+Private Sub AddPopupButton(ByVal bar As Object, ByVal caption As String, _
+        ByVal procName As String, Optional ByVal tagValue As String = "")
+    Dim btn As Object
+    Set btn = bar.Controls.Add(1)
+    btn.Caption = caption
+    btn.OnAction = GanttMacroRef(procName)
+    If Len(tagValue) > 0 Then btn.Tag = tagValue
+End Sub
+
+Private Function GanttProcessCaption(ByVal ws As Worksheet, ByVal r As Long) As String
+    Dim id As String, ord As String, prod As String
+    id = Trim$(CStr(ws.Cells(r, 1).Value))
+    ord = Trim$(CStr(ws.Cells(r, 2).Value))
+    prod = Trim$(CStr(ws.Cells(r, 5).Value))
+    If Len(id) = 0 Then id = "стр. " & r
+    GanttProcessCaption = id
+    If Len(ord) > 0 Then GanttProcessCaption = GanttProcessCaption & " / заказ " & ord
+    If Len(prod) > 0 Then GanttProcessCaption = GanttProcessCaption & " / " & prod
+End Function
+
+Public Function GanttRowsAtSlot(ByVal lineCode As String, ByVal slotStart As Date) As Collection
+    Dim result As New Collection
+    Dim ws As Worksheet, r As Long, last As Long, st As Date, en As Date
+    Dim setupBefore As Double, setupAfter As Double, prodMin As Double
+    Dim slotEnd As Date, d0 As Date, horizonEnd As Date
+    Dim pr As ProdRec, lr As LineRec, speed As Double, streams As Double, qty As Double
+    Dim status As String
+
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Set GanttRowsAtSlot = result: Exit Function
+    slotEnd = CDate(CDbl(slotStart) + StepMinutes() / 1440#)
+    d0 = HorizonStart()
+    horizonEnd = CDate(CDbl(d0) + HorizonDays())
+    last = LastProcRow(ws)
+
+    For r = 4 To last
+        If HasVal(ws.Cells(r, 4).Value) And NormCode(CStr(ws.Cells(r, 4).Value)) = NormCode(lineCode) Then
+            If IsDate(ws.Cells(r, 8).Value) Then
+                st = CDate(ws.Cells(r, 8).Value)
+                setupBefore = AsDbl(ws.Cells(r, 18).Value)
+                setupAfter = AsDbl(ws.Cells(r, 19).Value)
+                prodMin = AsDbl(ws.Cells(r, 14).Value) * 60#
+                If prodMin <= 0 Then
+                    pr = GetProduct(CStr(ws.Cells(r, 5).Value))
+                    lr = GetLine(CStr(ws.Cells(r, 4).Value))
+                    qty = AsDbl(ws.Cells(r, 6).Value)
+                    speed = AsDbl(ws.Cells(r, 10).Value): If speed <= 0 Then speed = pr.speed
+                    streams = AsDbl(ws.Cells(r, 11).Value): If streams <= 0 Then streams = pr.streams
+                    If speed <= 0 Then speed = lr.speed
+                    If streams <= 0 Then streams = lr.streams
+                    prodMin = CalcProcDur(qty, speed, streams)
+                End If
+                If prodMin > 0 Then
+                    setupBefore = RoundUpTo(setupBefore, StepMinutes())
+                    setupAfter = RoundUpTo(setupAfter, StepMinutes())
+                    en = CDate(CDbl(st) + (setupBefore + prodMin + setupAfter) / 1440#)
+                    status = NormCode(CStr(ws.Cells(r, 16).Value))
+                    If st < slotEnd And slotStart < en Then
+                        If st < horizonEnd And en > CDate(CDbl(d0) - 32#) Then result.Add r
+                    End If
+                End If
+            End If
+        End If
+    Next r
+    Set GanttRowsAtSlot = result
+End Function
+
+Public Sub ShowGanttContextMenu(ByVal Target As Range)
+    On Error GoTo EH
+    Dim wsG As Worksheet, wsP As Worksheet, rowIdx As Long, colIdx As Long
+    Dim lineCode As String, d0 As Date, visibleStart As Date, slotStart As Date
+    Dim rows As Collection, bar As Object, i As Long, r As Long, cap As String
+    Set wsG = ShByName(SH_GANTT)
+    Set wsP = ShByName(SH_PROC)
+    If wsG Is Nothing Or wsP Is Nothing Or Target Is Nothing Then Exit Sub
+
+    rowIdx = Target.Cells(1, 1).Row
+    colIdx = Target.Cells(1, 1).Column
+    If rowIdx < 7 Or colIdx < 4 Then Exit Sub
+    lineCode = Trim$(CStr(wsG.Cells(rowIdx, 1).Value))
+    If Len(lineCode) = 0 Then Exit Sub
+
+    d0 = HorizonStart()
+    visibleStart = DateSerial(Year(d0), Month(d0) - 1, 1)
+    slotStart = CDate(CDbl(visibleStart) + (colIdx - 4) * StepMinutes() / 1440#)
+    Set rows = GanttRowsAtSlot(lineCode, slotStart)
+    gGanttContextRow = rowIdx
+    gGanttContextCol = colIdx
+    gGanttLineCode = lineCode
+    gGanttStart = slotStart
+    gGanttProcessRow = 0
+
+    If rows.Count = 0 Then
+        DeletePopupIfExists "GanttEmptyPopup"
+        Set bar = Application.CommandBars.Add(Name:="GanttEmptyPopup", Position:=5, Temporary:=True)
+        AddPopupButton bar, "Создать", "CreateProcFromGanttCell"
+        AddPopupButton bar, "Ремонт линии", "CreateRepairFromGanttCell"
+        AddPopupButton bar, "Отмена", "CancelGanttContext"
+        bar.ShowPopup
+        Exit Sub
+    End If
+
+    If rows.Count = 1 Then
+        gGanttProcessRow = CLng(rows(1))
+        ShowGanttProcessActions
+        Exit Sub
+    End If
+
+    DeletePopupIfExists "GanttPickPopup"
+    Set bar = Application.CommandBars.Add(Name:="GanttPickPopup", Position:=5, Temporary:=True)
+    For i = 1 To rows.Count
+        r = CLng(rows(i))
+        cap = GanttProcessCaption(wsP, r)
+        AddPopupButton bar, cap, "ChooseGanttProcess", CStr(r)
+    Next i
+    AddPopupButton bar, "Отмена", "CancelGanttContext"
+    bar.ShowPopup
+    Exit Sub
+EH:
+    MsgBox "Не удалось открыть меню Ганта: " & Err.Description, vbExclamation, "Гант"
+End Sub
+
+Public Sub ChooseGanttProcess()
+    On Error GoTo EH
+    Dim tagValue As String
+    tagValue = CStr(Application.CommandBars.ActionControl.Tag)
+    If Not IsNumeric(tagValue) Then Exit Sub
+    gGanttProcessRow = CLng(tagValue)
+    ShowGanttProcessActions
+    Exit Sub
+EH:
+    MsgBox "Не удалось выбрать процесс: " & Err.Description, vbExclamation, "Гант"
+End Sub
+
+Private Sub ShowGanttProcessActions()
+    Dim bar As Object, ws As Worksheet, caption As String
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Or gGanttProcessRow < 4 Then Exit Sub
+    caption = GanttProcessCaption(ws, gGanttProcessRow)
+    If IsRepairRow(ws, gGanttProcessRow) Then
+        caption = "ремонт на линии " & Trim$(CStr(ws.Cells(gGanttProcessRow, 4).Value))
+    End If
+    DeletePopupIfExists "GanttProcessPopup"
+    Set bar = Application.CommandBars.Add(Name:="GanttProcessPopup", Position:=5, Temporary:=True)
+    AddPopupButton bar, "Показать в процессах", "ShowProcInList"
+    AddPopupButton bar, "Удалить — " & caption, "DeleteProcFromGantt"
+    AddPopupButton bar, "Изменить — " & caption, "EditProcFromGantt"
+    AddPopupButton bar, "Отмена", "CancelGanttContext"
+    bar.ShowPopup
+End Sub
+
+Public Sub DeleteProcFromGantt()
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long, caption As String
+    Set ws = ShByName(SH_PROC)
+    r = gGanttProcessRow
+    If ws Is Nothing Or r < 4 Then Exit Sub
+    caption = GanttProcessCaption(ws, r)
+    If IsProcessLockedByCompletion(ws, r) Then
+        MsgBox "Завершённый процесс нельзя удалить.", vbInformation, "Гант"
+        Exit Sub
+    End If
+    If MsgBox("Удалить процесс " & caption & "?", vbQuestion + vbYesNo, "Подтверждение удаления") <> vbYes Then Exit Sub
+    ws.Rows(r).Delete
+    gGanttProcessRow = 0
+    RunAll
+    Exit Sub
+EH:
+    MsgBox "Не удалось удалить процесс с Ганта: " & Err.Description, vbExclamation, "Гант"
+End Sub
+
+Public Sub EditProcFromGantt()
+    On Error GoTo EH
+    If gGanttProcessRow < 4 Then Exit Sub
+    If IsRepairRow(ShByName(SH_PROC), gGanttProcessRow) Then
+        EditRepairFromGantt
+        Exit Sub
+    End If
+    gProcEditRow = gGanttProcessRow
+    gProcCommentOnly = IsProcessLockedByCompletion(ShByName(SH_PROC), gGanttProcessRow, False)
+    gProcPresetLine = ""
+    gProcPresetStart = 0
+    gProcPresetAuto = True
+    ShByName(SH_PROC).Activate
+    frmProc.Show
+    Exit Sub
+EH:
+    MsgBox "Не удалось открыть процесс с Ганта: " & Err.Description, vbExclamation, "Гант"
+End Sub
+
+Public Sub CreateProcFromGanttCell()
+    On Error GoTo EH
+    If Len(Trim$(gGanttLineCode)) = 0 Or gGanttStart = 0 Then Exit Sub
+    gProcEditRow = 0
+    gProcCommentOnly = False
+    gProdPresetView = "": gProdPresetMark = "": gProdPresetKind = ""
+    gProdPresetWidth = "": gProdPresetThick = ""
+    gProcPresetLine = gGanttLineCode
+    gProcPresetStart = gGanttStart
+    gProcPresetAuto = True
+    ShByName(SH_PROC).Activate
+    frmProc.Show
+    Exit Sub
+EH:
+    MsgBox "Не удалось создать процесс из Ганта: " & Err.Description, vbExclamation, "Гант"
+End Sub
+
+Public Sub CreateRepairFromGanttCell()
+    On Error GoTo EH
+    ShowRepairForm 0
+    Exit Sub
+EH:
+    MsgBox "Не удалось создать ремонт: " & Err.Description, vbExclamation, "Ремонт"
+End Sub
+
+Public Sub EditRepairFromGantt()
+    On Error GoTo EH
+    If gGanttProcessRow < 4 Then Exit Sub
+    ShowRepairForm gGanttProcessRow
+    Exit Sub
+EH:
+    MsgBox "Не удалось изменить ремонт: " & Err.Description, vbExclamation, "Ремонт"
+End Sub
+
+' Общая форма ремонта: 0 — новый ремонт, иначе номер строки листа «Процессы»
+Public Sub ShowRepairForm(ByVal editRow As Long)
+    On Error GoTo EH
+    gRepairEditRow = editRow
+    ShByName(SH_PROC).Activate
+    frmRepair.Show
+    Exit Sub
+EH:
+    MsgBox "Не удалось открыть форму ремонта: " & Err.Description, vbExclamation, "Ремонт"
+End Sub
+
+' Переход с полосы Ганта на строку процесса в списке
+Public Sub ShowProcInList()
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long
+    r = gGanttProcessRow
+    If r < 4 Then Exit Sub
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+    ws.Activate
+    Application.GoTo ws.Cells(r, 1), True
+    Exit Sub
+EH:
+    MsgBox "Не удалось показать процесс в списке: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+' Сохраняет ремонт и пересчитывает план. Возвращает True при успехе.
+Public Function SaveRepair(ByVal editRow As Long, ByVal lineCode As String, _
+        ByVal dt As Date, ByVal durMin As Long, ByVal note As String) As Boolean
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long, last As Long
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Function
+    lineCode = Trim$(lineCode)
+    If Len(lineCode) = 0 Then Exit Function
+    If Not LineExists(lineCode) Then
+        MsgBox "Линия <" & lineCode & "> не найдена в справочнике.", vbExclamation, "Ремонт"
+        Exit Function
+    End If
+    If durMin < StepMinutes() Then durMin = StepMinutes()
+
+    r = editRow
+    If r < 4 Then
+        last = LastProcRow(ws)
+        r = last + 1
+        If r < 4 Then r = 4
+        ws.Cells(r, 1).Value = NextProcId(ws, last)
+    End If
+
+    Application.EnableEvents = False
+    ws.Cells(r, 4).Value = lineCode
+    ws.Cells(r, 8).Value = dt
+    ws.Cells(r, 8).NumberFormat = "dd.mm.yyyy hh:mm"
+    ws.Cells(r, 13).Value = note
+    ws.Cells(r, 21).Value = "Ремонт"
+    ws.Cells(r, 22).Value = durMin
+    ws.Cells(r, 22).NumberFormat = "0"
+    Application.EnableEvents = True
+
+    EnsureRepairColor r
+    gGanttLineCode = ""
+    gGanttStart = 0
+    RunAll
+    SaveRepair = True
+    Exit Function
+EH:
+    Application.EnableEvents = True
+    MsgBox "Ошибка ремонта: " & Err.Description, vbExclamation, "Ремонт"
+End Function
+
+
+' Ремонт линии: пошаговый ввод без формы (0 = новый ремонт, иначе номер строки)
+Public Sub RepairWizard(ByVal editRow As Long)
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long, last As Long
+    Dim lineCode As String, s As String, raw As String
+    Dim dt As Date, dur As Long, note As String
+
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+
+    If editRow >= 4 Then
+        r = editRow
+        lineCode = Trim$(CStr(ws.Cells(r, 4).Value))
+        If IsDate(ws.Cells(r, 8).Value) Then dt = CDate(ws.Cells(r, 8).Value)
+        dur = AsLng(ws.Cells(r, 22).Value)
+        note = Trim$(CStr(ws.Cells(r, 13).Value))
+        If IsProcessLockedByCompletion(ws, r) Then
+            s = InputBox("Ремонт завершён: можно менять только примечание." & vbCrLf & _
+                         "Линия: " & lineCode & vbCrLf & vbCrLf & "Новое примечание:", _
+                         "Ремонт " & lineCode, note)
+            If StrPtr(s) = 0 Then Exit Sub
+            ws.Cells(r, 13).Value = Trim$(s)
+            RunAll
+            Exit Sub
+        End If
+    Else
+        r = 0
+        lineCode = Trim$(gGanttLineCode)
+        dt = gGanttStart
+        If dt = 0 Then dt = CDate(Int(Now) + TimeSerial(Hour(Now), 0, 0))
+        dur = StepMinutes()
+        note = ""
+    End If
+
+    s = InputBox("Код линии (например " & FirstLineCode() & "):", "Ремонт — линия", lineCode)
+    If StrPtr(s) = 0 Then Exit Sub
+    lineCode = Trim$(s)
+    If Len(lineCode) = 0 Then Exit Sub
+    If Not LineExists(lineCode) Then
+        MsgBox "Линия «" & lineCode & "» не найдена в справочнике.", vbExclamation, "Ремонт"
+        Exit Sub
+    End If
+
+    s = InputBox("Начало (дд.мм.гггг чч:мм):", "Ремонт — начало", Format$(dt, "dd.mm.yyyy hh:nn"))
+    If StrPtr(s) = 0 Then Exit Sub
+    If Not IsDate(s) Then
+        MsgBox "Не удалось разобрать дату и время.", vbExclamation, "Ремонт"
+        Exit Sub
+    End If
+    dt = CDate(s)
+
+    s = InputBox("Длительность ремонта, мин (шаг " & StepMinutes() & "):", _
+                 "Ремонт — длительность", CStr(dur))
+    If StrPtr(s) = 0 Then Exit Sub
+    raw = Replace(Trim$(s), ",", ".")
+    If Not IsNumeric(raw) Then
+        MsgBox "Длительность — это число минут.", vbExclamation, "Ремонт"
+        Exit Sub
+    End If
+    dur = CLng(RoundUpTo(CDbl(raw), StepMinutes()))
+    If dur < StepMinutes() Then
+        MsgBox "Минимальная длительность — " & StepMinutes() & " мин.", vbExclamation, "Ремонт"
+        Exit Sub
+    End If
+
+    s = InputBox("Примечание (можно оставить пустым):", "Ремонт — примечание", note)
+    If StrPtr(s) = 0 Then Exit Sub
+    note = Trim$(s)
+
+    If r < 4 Then
+        last = LastProcRow(ws)
+        r = last + 1
+        If r < 4 Then r = 4
+        ws.Cells(r, 1).Value = NextProcId(ws, last)
+    End If
+
+    Application.EnableEvents = False
+    ws.Cells(r, 4).Value = lineCode
+    ws.Cells(r, 8).Value = dt
+    ws.Cells(r, 8).NumberFormat = "dd.mm.yyyy hh:mm"
+    ws.Cells(r, 13).Value = note
+    ws.Cells(r, 21).Value = "РЕМОНТ"
+    ws.Cells(r, 22).Value = dur
+    ws.Cells(r, 22).NumberFormat = "0"
+    Application.EnableEvents = True
+
+    gGanttLineCode = ""
+    gGanttStart = 0
+    RunAll
+    Exit Sub
+EH:
+    Application.EnableEvents = True
+    MsgBox "Ошибка ремонта: " & Err.Description, vbExclamation, "Ремонт"
+End Sub
+
+Private Function LineExists(ByVal code As String) As Boolean
+    Dim ws As Worksheet, r As Long, last As Long
+    Set ws = ShByName(SH_LINES)
+    If ws Is Nothing Then Exit Function
+    last = LastRowOf(ws, 1)
+    For r = 4 To last
+        If NormCode(CStr(ws.Cells(r, 1).Value)) = NormCode(code) Then
+            LineExists = True
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function FirstLineCode() As String
+    Dim ws As Worksheet, r As Long, last As Long
+    Set ws = ShByName(SH_LINES)
+    If ws Is Nothing Then Exit Function
+    last = LastRowOf(ws, 1)
+    For r = 4 To last
+        If Len(Trim$(CStr(ws.Cells(r, 1).Value))) > 0 Then
+            If NormCode(CStr(ws.Cells(r, 8).Value)) <> "НЕТ" Then
+                FirstLineCode = Trim$(CStr(ws.Cells(r, 1).Value))
+                Exit Function
+            End If
+        End If
+    Next r
+End Function
+
+Public Sub CancelGanttContext()
+    gGanttProcessRow = 0
+End Sub
+
+
+
+
+' Сортировка по номеру ID процесса (числовой хвост, затем сам текст).
+Public Sub SortProcById()
+    On Error GoTo EH
+    Dim ws As Worksheet, last As Long, r As Long, n As Long, i As Long, j As Long
+    Dim rows() As Long, keys() As Long, txts() As String, tmp As Long, tk As Long, ts As String
+    Dim stColor() As Long, stFont() As Long, stFill() As Boolean
+    Dim tkC As Long, tkF As Long, tkFll As Boolean
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+    If ActiveSheet.Name <> SH_PROC Then ws.Activate
+    last = LastProcRow(ws)
+    If last < 4 Then Exit Sub
+
+    n = 0
+    ReDim rows(1 To last - 3)
+    ReDim keys(1 To last - 3)
+    ReDim txts(1 To last - 3)
+    ReDim stColor(1 To last - 3)
+    ReDim stFont(1 To last - 3)
+    ReDim stFill(1 To last - 3)
+    For r = 4 To last
+        If HasVal(ws.Cells(r, 4).Value) Or HasVal(ws.Cells(r, 5).Value) Then
+            n = n + 1
+            rows(n) = r
+            txts(n) = Trim$(CStr(ws.Cells(r, 1).Value))
+            keys(n) = CLng(TrailingNumber(txts(n)))
+            stColor(n) = ws.Cells(r, 16).Interior.Color
+            stFont(n) = ws.Cells(r, 16).Font.Color
+            stFill(n) = (ws.Cells(r, 16).Interior.Pattern <> xlNone)
+        End If
+    Next r
+    If n < 2 Then Exit Sub
+
+    ' сортировка вставками: по числу в ID, при равенстве — по тексту ID
+    For i = 2 To n
+        tmp = rows(i)
+        tk = keys(i)
+        ts = txts(i)
+        tkC = stColor(i)
+        tkF = stFont(i)
+        tkFll = stFill(i)
+        j = i - 1
+        Do While j >= 1
+            If keys(j) > tk Or (keys(j) = tk And StrComp(txts(j), ts, vbTextCompare) > 0) Then
+                rows(j + 1) = rows(j)
+                keys(j + 1) = keys(j)
+                txts(j + 1) = txts(j)
+                stColor(j + 1) = stColor(j)
+                stFont(j + 1) = stFont(j)
+                stFill(j + 1) = stFill(j)
+                j = j - 1
+            Else
+                Exit Do
+            End If
+        Loop
+        rows(j + 1) = tmp
+        keys(j + 1) = tk
+        txts(j + 1) = ts
+        stColor(j + 1) = tkC
+        stFont(j + 1) = tkF
+        stFill(j + 1) = tkFll
+    Next i
+
+    Application.ScreenUpdating = False
+    Application.EnableEvents = False
+    Dim buf As Variant, outArr As Variant
+    ReDim buf(1 To n, 1 To 23)
+    ReDim outArr(1 To n, 1 To 23)
+    For i = 1 To n
+        buf = ws.Range(ws.Cells(rows(i), 1), ws.Cells(rows(i), 23)).Value
+        For j = 1 To 23
+            outArr(i, j) = buf(1, j)
+        Next j
+    Next i
+    ws.Range(ws.Cells(4, 1), ws.Cells(3 + n, 23)).Value = outArr
+    If 4 + n <= last Then
+        ws.Range(ws.Cells(4 + n, 1), ws.Cells(last, 23)).ClearContents
+        ws.Range(ws.Cells(4 + n, 16), ws.Cells(last, 16)).Interior.Pattern = xlNone
+        ws.Range(ws.Cells(4 + n, 12), ws.Cells(last, 12)).Interior.Pattern = xlNone
+    End If
+    ' фон «Статуса» переезжает вместе со своей строкой
+    For i = 1 To n
+        With ws.Cells(3 + i, 16)
+            If stFill(i) Then
+                .Interior.Color = stColor(i)
+            Else
+                .Interior.Pattern = xlNone
+            End If
+            .Font.Color = stFont(i)
+        End With
+    Next i
+    ' ячейка «Цвет» тоже переезжает: красим по индексу палитры из строки
+    RepaintProcColors ws, 4, 3 + n
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    ws.Cells(4, 1).Select
+    Exit Sub
+EH:
+    Application.EnableEvents = True
+    Application.ScreenUpdating = True
+    MsgBox "Не удалось отсортировать по ID: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+
+' ---------- меню по правому клику на строке списка «Процессы» ----------
+
+
+Public Sub ShowProcListMenu(ByVal Target As Range)
+    On Error GoTo EH
+    Dim ws As Worksheet, bar As Object, r As Long, cap As String
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Or Target Is Nothing Then Exit Sub
+    r = Target.Cells(1, 1).Row
+    If r < 4 Then Exit Sub
+    If Not HasVal(ws.Cells(r, 4).Value) Then Exit Sub
+    gProcListRow = r
+    cap = GanttProcessCaption(ws, r)
+    If IsRepairRow(ws, r) Then
+        cap = "Ремонт на линии " & Trim$(CStr(ws.Cells(r, 4).Value))
+    End If
+    DeletePopupIfExists "ProcListPopup"
+    Set bar = Application.CommandBars.Add(Name:="ProcListPopup", Position:=5, Temporary:=True)
+    AddPopupButton bar, "Показать в Ганте", "ShowProcInGantt"
+    AddPopupButton bar, "Удалить — " & cap, "DeleteProcFromList"
+    AddPopupButton bar, "Изменить — " & cap, "EditProcFromList"
+    AddPopupButton bar, "Отмена", "CancelProcListContext"
+    bar.ShowPopup
+    Exit Sub
+EH:
+    MsgBox "Не удалось открыть меню: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+' Номер строки Ганта для линии; 0 — линия на диаграмме не найдена.
+Private Function FindGanttRow(ByVal wsG As Worksheet, ByVal lineCode As String) As Long
+    Dim r As Long, last As Long
+    last = LastRowOf(wsG, 1)
+    For r = 7 To last
+        If NormCode(CStr(wsG.Cells(r, 1).Value)) = NormCode(lineCode) Then
+            FindGanttRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+' Переход на Гант к полосе выбранного процесса.
+Public Sub ShowProcInGantt()
+    On Error GoTo EH
+    Dim ws As Worksheet, wsG As Worksheet, r As Long, gRow As Long, col As Long
+    Dim d0 As Date, visibleStart As Date, stepMin As Long, startDt As Date
+    r = gProcListRow
+    If r < 4 Then Exit Sub
+    Set ws = ShByName(SH_PROC)
+    Set wsG = ShByName(SH_GANTT)
+    If ws Is Nothing Or wsG Is Nothing Then Exit Sub
+    If Not IsDate(ws.Cells(r, 8).Value) Then
+        MsgBox "У процесса нет даты начала — показать на Ганте нельзя.", vbInformation, "Процессы"
+        Exit Sub
+    End If
+    startDt = CDate(ws.Cells(r, 8).Value)
+    gRow = FindGanttRow(wsG, CStr(ws.Cells(r, 4).Value))
+    If gRow = 0 Then
+        MsgBox "Линии <" & Trim$(CStr(ws.Cells(r, 4).Value)) & "> нет на диаграмме.", vbInformation, "Процессы"
+        Exit Sub
+    End If
+    d0 = HorizonStart()
+    visibleStart = DateSerial(Year(d0), Month(d0) - 1, 1)
+    stepMin = StepMinutes()
+    If stepMin < 1 Then stepMin = 30
+    col = 4 + CLng(Int((CDbl(startDt) - CDbl(visibleStart)) * 1440# / stepMin))
+    If col < 4 Then col = 4
+    wsG.Activate
+    Application.GoTo wsG.Cells(gRow, col), True
+    Exit Sub
+EH:
+    MsgBox "Не удалось показать процесс на Ганте: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+' Изменение из меню списка: ремонт — форма ремонта, процесс — форма процесса.
+Public Sub EditProcFromList()
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long
+    r = gProcListRow
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Or r < 4 Then Exit Sub
+    ws.Activate
+    ws.Cells(r, 1).Select
+    EditProc
+    Exit Sub
+EH:
+    MsgBox "Не удалось изменить строку: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+' Удаление из меню списка — та же проверка, что и у кнопки «Удалить».
+Public Sub DeleteProcFromList()
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long
+    r = gProcListRow
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Or r < 4 Then Exit Sub
+    ws.Activate
+    ws.Cells(r, 1).Select
+    DeleteProc
+    Exit Sub
+EH:
+    MsgBox "Не удалось удалить строку: " & Err.Description, vbExclamation, "Процессы"
+End Sub
+
+Public Sub CancelProcListContext()
+    gProcListRow = 0
+End Sub
+
+' Кнопка «Ремонт» в шапке: новый ремонт, линия подставлена из выделенной строки.
+Public Sub NewRepairProc()
+    On Error GoTo EH
+    Dim ws As Worksheet, r As Long
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+    ws.Activate
+    r = Selection.Cells(1, 1).Row
+    gGanttStart = 0
+    gGanttLineCode = ""
+    If r >= 4 Then gGanttLineCode = Trim$(CStr(ws.Cells(r, 4).Value))
+    ShowRepairForm 0
+    Exit Sub
+EH:
+    MsgBox "Не удалось создать ремонт: " & Err.Description, vbExclamation, "Ремонт"
+End Sub
+
+' Перекраска ячеек «Цвет» после перестановки строк: индекс палитры уже переехал
+' вместе со строкой, по нему и красим. Ремонт красится своим узором.
+Private Sub RepaintProcColors(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long)
+    Dim r As Long
+    For r = firstRow To lastRow
+        If IsRepairRow(ws, r) Then
+            EnsureRepairColor r
+        Else
+            EnsureProcColor r
+        End If
+    Next r
+End Sub
+' Разово правит подпись кнопки «Ремонт» в шапке листа «Процессы».
+' Нужна потому, что из PowerShell текст фигуры не выставляется.
+Public Sub FixRepairButtonCaption()
+    On Error Resume Next
+    Dim ws As Worksheet, sh As Shape
+    Set ws = ShByName(SH_PROC)
+    If ws Is Nothing Then Exit Sub
+    For Each sh In ws.Shapes
+        If sh.OnAction = "NewRepairProc" Then
+            sh.TextFrame.Characters.Text = "Ремонт"
+            sh.TextFrame.Characters.Font.Size = 9
+            sh.TextFrame.Characters.Font.Name = "Calibri"
+        End If
+    Next sh
     On Error GoTo 0
 End Sub

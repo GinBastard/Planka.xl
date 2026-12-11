@@ -1,4 +1,4 @@
-﻿Option Explicit
+Option Explicit
 
 Private WithEvents mSave As MSForms.CommandButton
 Private WithEvents mCancel As MSForms.CommandButton
@@ -13,41 +13,42 @@ Private mName As MSForms.TextBox
 Private mShort As MSForms.TextBox
 Private mMark As MSForms.ComboBox
 Private mUnit As MSForms.TextBox
-Private mWidth As MSForms.TextBox
-Private mThick As MSForms.TextBox
-Private mInit As MSForms.TextBox
+Private WithEvents mWidth As MSForms.TextBox
+Private WithEvents mThick As MSForms.TextBox
+Private WithEvents mInit As MSForms.TextBox
 Private mCalcThick As MSForms.TextBox
 Private mEdges As MSForms.CheckBox
-Private mEdgeW As MSForms.TextBox
+Private WithEvents mEdgeW As MSForms.TextBox
 Private mCalcWidth As MSForms.TextBox
-Private mDensity As MSForms.TextBox
-Private mSpeed As MSForms.TextBox
-Private mPeople As MSForms.TextBox
-Private mSetup As MSForms.TextBox
+Private WithEvents mDensity As MSForms.TextBox
+Private WithEvents mSpeed As MSForms.TextBox
+Private WithEvents mPeople As MSForms.TextBox
+Private WithEvents mSetup As MSForms.TextBox
 Private mActive As MSForms.CheckBox
 Private mInfo As MSForms.Label
+Private mNormalizing As Boolean
 
 Private Sub UserForm_Initialize()
     Me.Caption = IIf(gProdEditRow > 0, "Изменить продукт", "Новый продукт")
-    Me.Width = 520
+    Me.Width = 450
     Me.Height = 400
 
     ' ---- код и названия
     MakeLabel "Код", 10, 8, 40
-    Set mCode = MakeText("tbCode", 10, 24, 64)
+    Set mCode = MakeText("tbCode", 10, 24, 150)
 
-    Set mCopyToCode = MakeButton("btnNameToCode", ChrW(8592), 78, 24, 20)
+    Set mCopyToCode = MakeButton("btnNameToCode", ChrW(9664), 164, 24, 20)
     mCopyToCode.Height = 16
-    mCopyToCode.Font.Size = 10
-    Set mCopyToName = MakeButton("btnCodeToName", ChrW(8594), 100, 24, 20)
+    mCopyToCode.Font.Size = 7
+    Set mCopyToName = MakeButton("btnCodeToName", ChrW(9654), 186, 24, 20)
     mCopyToName.Height = 16
-    mCopyToName.Font.Size = 10
+    mCopyToName.Font.Size = 7
 
-    MakeLabel "Название", 128, 8, 120
-    Set mName = MakeText("tbName", 128, 24, 362)
+    MakeLabel "Название", 214, 8, 120
+    Set mName = MakeText("tbName", 214, 24, 213)
 
     MakeLabel "Краткое название (для полосы Ганта)", 10, 46, 250
-    Set mShort = MakeText("tbShort", 10, 62, 480)
+    Set mShort = MakeText("tbShort", 10, 62, 419)
 
     ' ---- марка, тип линии, вид продукции, ед. изм.
     MakeLabel "Марка / вид", 10, 86, 90
@@ -154,16 +155,39 @@ Private Sub UserForm_Initialize()
         Me.Caption = "Новый продукт на основе имеющегося"
         MakeLabel "Код нового продукта обязателен и не должен совпадать с существующими.", 10, 340, 470
     Else
-        mKind.ListIndex = 0
-        mView.ListIndex = 2
+        mKind.ListIndex = -1
+        mView.ListIndex = -1
         mUnit.Text = "м"
         mEdges.Value = True
         mEdgeW.Text = "25"
         mStreams.ListIndex = 0
         mActive.Value = True
     End If
+    ApplyPresets
     If Len(Trim$(mEdgeW.Text)) = 0 And mEdges.Value = True Then mEdgeW.Text = "25"
     Recalc
+End Sub
+
+' Вид и марка, выбранные в фильтре формы процесса, переносятся в новый продукт
+Private Sub ApplyPresets()
+    Dim v As String, k As String
+    v = Trim$(gProdPresetView)
+    k = Trim$(gProdPresetMark)
+    Dim kindPreset As String, widthPreset As String, thickPreset As String
+    kindPreset = Trim$(gProdPresetKind)
+    widthPreset = Trim$(gProdPresetWidth)
+    thickPreset = Trim$(gProdPresetThick)
+    gProdPresetView = ""
+    gProdPresetMark = ""
+    gProdPresetKind = ""
+    gProdPresetWidth = ""
+    gProdPresetThick = ""
+    If gProdEditRow > 0 Or gProdBaseRow > 0 Then Exit Sub
+    If Len(v) > 0 Then mView.Text = v
+    If Len(k) > 0 Then mMark.Text = k
+    If Len(kindPreset) > 0 Then mKind.Text = kindPreset
+    If Len(widthPreset) > 0 Then mWidth.Text = widthPreset
+    If Len(thickPreset) > 0 Then mThick.Text = thickPreset
 End Sub
 
 ' ---------- вспомогательные контролы ----------
@@ -297,14 +321,17 @@ Private Sub mEdges_Click()
 End Sub
 
 Private Sub mWidth_Change()
+    NormalizeNumBox mWidth
     Recalc
 End Sub
 
 Private Sub mThick_Change()
+    NormalizeNumBox mThick
     Recalc
 End Sub
 
 Private Sub mInit_Change()
+    NormalizeNumBox mInit
     Recalc
 End Sub
 
@@ -314,7 +341,18 @@ Private Sub mInit_Exit(ByVal Cancel As MSForms.ReturnBoolean)
 End Sub
 
 Private Sub mCopyToCode_Click()
-    mCode.Text = mName.Text
+    CopyNameToCode
+End Sub
+
+' Обёртка для проверки: имя -> код с префиксом вида продукции
+Public Sub CopyNameToCode()
+    Dim v As String
+    v = Trim$(mView.Text)
+    If Len(v) > 0 Then
+        mCode.Text = v & " " & Trim$(mName.Text)
+    Else
+        mCode.Text = Trim$(mName.Text)
+    End If
 End Sub
 
 Private Sub mCopyToName_Click()
@@ -325,7 +363,24 @@ Private Sub mCopyToName_Click()
 End Sub
 
 Private Sub mEdgeW_Change()
+    NormalizeNumBox mEdgeW
     Recalc
+End Sub
+
+Private Sub mDensity_Change()
+    NormalizeNumBox mDensity
+End Sub
+
+Private Sub mSpeed_Change()
+    NormalizeNumBox mSpeed
+End Sub
+
+Private Sub mPeople_Change()
+    NormalizeNumBox mPeople
+End Sub
+
+Private Sub mSetup_Change()
+    NormalizeNumBox mSetup
 End Sub
 
 Private Sub mStreams_Change()
@@ -481,6 +536,19 @@ End Function
 
 ' ---------- числа ----------
 
+' Запятая в числе сразу превращается в точку
+Private Sub NormalizeNumBox(ByRef tb As MSForms.TextBox)
+    Dim s As String
+    If mNormalizing Then Exit Sub
+    If tb Is Nothing Then Exit Sub
+    If InStr(1, tb.Text, ",") = 0 Then Exit Sub
+    s = Replace(tb.Text, ",", ".")
+    mNormalizing = True
+    tb.Text = s
+    tb.SelStart = Len(s)
+    mNormalizing = False
+End Sub
+
 ' 0 допускается (начальная толщина может быть 0)
 Private Function ParseNumKeep(ByVal s As String, ByRef ok As Boolean) As Double
     Dim t As String
@@ -497,10 +565,10 @@ End Function
 ' Проверяет число без привязки к локали: цифры, одна точка, ведущий минус.
 Private Function IsPlainNumber(ByVal t As String) As Boolean
     Dim i As Long, ch As String, dots As Long, digits As Long
-    If Left$(t, 1) = "-" Then t = Mid$(t, 2)
+    If Left$(t, 1) = "-" Then t = mId$(t, 2)
     If Len(t) = 0 Then Exit Function
     For i = 1 To Len(t)
-        ch = Mid$(t, i, 1)
+        ch = mId$(t, i, 1)
         If ch = "." Then
             dots = dots + 1
             If dots > 1 Then Exit Function
@@ -522,10 +590,13 @@ Private Function NumToText(ByVal v As Variant) As String
         NumToText = Format$(d, "0")
     Else
         NumToText = Format$(d, "0.0#")
-        NumToText = Replace(NumToText, ".", ",")
+        NumToText = Replace(NumToText, ",", ".")
     End If
 End Function
 
 Private Sub mCancel_Click()
     Unload Me
 End Sub
+
+
+
