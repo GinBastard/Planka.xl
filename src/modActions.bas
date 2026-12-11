@@ -2,6 +2,214 @@ Option Explicit
 
 Public gProcListRow As Long
 
+' ============================================================
+'  Склад сырья
+' ============================================================
+
+Public Sub AddMaterial()
+    gMatEditRow = 0
+    frmMaterial.Show
+End Sub
+
+Public Sub EditMaterial()
+    Dim ws As Worksheet, r As Long
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+    If ActiveSheet.Name <> ws.Name Then
+        MsgBox "Выберите строку с сырьём на листе «" & ws.Name & "».", vbExclamation, "Сырьё"
+        Exit Sub
+    End If
+    r = ActiveCell.Row
+    If r < 4 Then
+        MsgBox "Выберите строку с сырьём (начиная с 4-й).", vbExclamation, "Сырьё"
+        Exit Sub
+    End If
+    If Len(Trim$(CStr(ws.Cells(r, 1).Value))) = 0 Then
+        MsgBox "В выбранной строке нет кода сырья.", vbExclamation, "Сырьё"
+        Exit Sub
+    End If
+    gMatEditRow = r
+    frmMaterial.Show
+End Sub
+
+Public Sub DeleteMaterial()
+    Dim ws As Worksheet, r As Long
+    Dim code As String, nm As String
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+    If ActiveSheet.Name <> ws.Name Then
+        MsgBox "Выберите строку с сырьём на листе «" & ws.Name & "».", vbExclamation, "Сырьё"
+        Exit Sub
+    End If
+
+    r = ActiveCell.Row
+    If r < 4 Then Exit Sub
+    code = Trim$(CStr(ws.Cells(r, 1).Value))
+    If Len(code) = 0 Then Exit Sub
+    nm = Trim$(CStr(ws.Cells(r, 2).Value))
+
+    If MaterialUsedInRecipes(code) Then
+        MsgBox "Сырьё «" & code & "» используется в рецептурах." & vbCrLf & _
+               "Сначала уберите его из рецептур, потом удаляйте.", vbExclamation, "Сырьё"
+        Exit Sub
+    End If
+
+    If MsgBox("Удалить сырьё «" & code & "» — " & nm & "?", _
+              vbQuestion + vbYesNo, "Сырьё") <> vbYes Then Exit Sub
+
+    ws.Rows(r).Delete
+    PaintMaterials
+    ws.Activate
+    ws.Cells(r, 1).Select
+End Sub
+
+' Используется ли код сырья в листе «Рецептуры» (колонка B).
+Public Function MaterialUsedInRecipes(ByVal code As String) As Boolean
+    Dim ws As Worksheet, r As Long, last As Long
+    Set ws = ShByName(SH_REC)
+    If ws Is Nothing Then Exit Function
+    last = LastRowOf(ws, 2)
+    For r = 4 To last
+        If NormCode(CStr(ws.Cells(r, 2).Value)) = NormCode(code) Then
+            MaterialUsedInRecipes = True
+            Exit Function
+        End If
+    Next r
+End Function
+
+' Сводка по складу: что ниже минимума, что кончилось, что отключено.
+Public Sub CheckMaterials()
+    Dim ws As Worksheet, r As Long, last As Long
+    Dim code As String, nm As String
+    Dim q As Double, mn As Double, isActive As Boolean
+    Dim below As String, zero As String, off As String
+    Dim n As Long
+
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+    last = LastRowOf(ws, 1)
+    If last < 4 Then
+        MsgBox "Список сырья пуст.", vbInformation, "Сырьё"
+        Exit Sub
+    End If
+
+    For r = 4 To last
+        code = Trim$(CStr(ws.Cells(r, 1).Value))
+        If Len(code) > 0 Then
+            n = n + 1
+            nm = Trim$(CStr(ws.Cells(r, 2).Value))
+            q = AsDbl(ws.Cells(r, 4).Value, 0)
+            mn = AsDbl(ws.Cells(r, 5).Value, 0)
+            isActive = (NormCode(CStr(ws.Cells(r, 6).Value)) <> "НЕТ")
+            If q <= 0 Then
+                zero = AddMsg(zero, code & " — " & nm)
+            ElseIf mn > 0 And q < mn Then
+                below = AddMsg(below, code & " — " & nm & ": " & NumText(q) & " < " & NumText(mn))
+            End If
+            If Not isActive Then off = AddMsg(off, code & " — " & nm)
+        End If
+    Next r
+
+    If n = 0 Then
+        MsgBox "Список сырья пуст.", vbInformation, "Сырьё"
+        Exit Sub
+    End If
+
+    If Len(below) = 0 And Len(zero) = 0 Then
+        MsgBox "Все остатки в норме. Позиций в списке: " & n & ".", vbInformation, "Сырьё"
+        Exit Sub
+    End If
+
+    Dim msg As String
+    If Len(zero) > 0 Then msg = AddMsg(msg, "Кончилось:" & vbCrLf & zero)
+    If Len(below) > 0 Then msg = AddMsg(msg, "Ниже минимума:" & vbCrLf & below)
+    If Len(off) > 0 Then msg = AddMsg(msg, "Отключено (не участвует в расчётах):" & vbCrLf & off)
+    MsgBox msg, vbExclamation, "Сырьё: остатки"
+End Sub
+
+' Красит лист «Сырьё»: ниже минимума — красным, неактивные — серым.
+Public Sub PaintMaterials()
+    Dim ws As Worksheet, r As Long, last As Long
+    Dim code As String, q As Double, mn As Double, isActive As Boolean
+    Dim band As Range
+
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+    last = LastRowOf(ws, 1)
+    If last < 4 Then Exit Sub
+
+    Application.ScreenUpdating = False
+    For r = 4 To last
+        code = Trim$(CStr(ws.Cells(r, 1).Value))
+        Set band = ws.Range(ws.Cells(r, 1), ws.Cells(r, 7))
+        If Len(code) = 0 Then
+            band.Font.ColorIndex = xlAutomatic
+            ws.Cells(r, 4).Interior.ColorIndex = xlNone
+        Else
+            q = AsDbl(ws.Cells(r, 4).Value, 0)
+            mn = AsDbl(ws.Cells(r, 5).Value, 0)
+            isActive = (NormCode(CStr(ws.Cells(r, 6).Value)) <> "НЕТ")
+
+            If isActive Then
+                band.Font.ColorIndex = xlAutomatic
+            Else
+                band.Font.Color = RGB(150, 150, 150)
+            End If
+
+            If mn > 0 And q < mn Then
+                ws.Cells(r, 4).Interior.Color = RGB(255, 199, 206)
+                ws.Cells(r, 4).Font.Color = RGB(156, 0, 6)
+            Else
+                ws.Cells(r, 4).Interior.ColorIndex = xlNone
+            End If
+        End If
+    Next r
+    Application.ScreenUpdating = True
+End Sub
+
+' Приводит вставленные вручную строки к единому виду:
+' код — заглавными без пробелов по краям, «Активен» — «Да», если пусто.
+Public Sub NormalizeMaterials(ByVal Target As Range)
+    Dim ws As Worksheet, c As Range, r As Long
+    Dim v As Variant, lastRow As Long
+
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+
+    Application.EnableEvents = False
+    On Error GoTo Done
+
+    For Each c In Target.Cells
+        If c.Row >= 4 Then
+            If c.Column = 1 Then
+                v = c.Value
+                If HasVal(v) Then
+                    If CStr(v) <> UCase$(Trim$(CStr(v))) Then
+                        c.Value = UCase$(Trim$(CStr(v)))
+                    End If
+                End If
+            End If
+        End If
+    Next c
+
+    ' «Активен» по умолчанию, даже если вставили только колонки A:B
+    lastRow = Target.Row + Target.Rows.Count - 1
+    If lastRow > 10000 Then lastRow = 10000
+    For r = Target.Row To lastRow
+        If r >= 4 Then
+            If HasVal(ws.Cells(r, 1).Value) Then
+                If Len(Trim$(CStr(ws.Cells(r, 6).Value))) = 0 Then
+                    ws.Cells(r, 6).Value = "Да"
+                End If
+            End If
+        End If
+    Next r
+
+Done:
+    Application.EnableEvents = True
+End Sub
+
+
 ' Обёртки без аргументов для кнопок палитры.
 ' Excel 2013 не передаёт аргумент из строки OnAction вида 'MarkSel "Д"',
 ' поэтому кнопка привязана к этим процедурам.

@@ -30,12 +30,12 @@ Private Sub Worksheet_Change(ByVal Target As Range)
     Next c
     Application.EnableEvents = True
 
-    Dim r As Variant, Msg As String
+    Dim r As Variant, msg As String
     For Each r In checkRows.keys
-        Msg = CheckProcPair(CStr(Cells(CLng(r), 4).Value), CStr(Cells(CLng(r), 5).Value))
-        If Len(Msg) > 0 Then
+        msg = CheckProcPair(CStr(Cells(CLng(r), 4).Value), CStr(Cells(CLng(r), 5).Value))
+        If Len(msg) > 0 Then
             Cells(CLng(r), 16).Value = "Ошибка"
-            Cells(CLng(r), 17).Value = Msg
+            Cells(CLng(r), 17).Value = msg
             Cells(CLng(r), 16).Interior.Color = RGB(255, 199, 206)
             Cells(CLng(r), 16).Font.Color = RGB(150, 0, 0)
         ElseIf CStr(Cells(CLng(r), 16).Value) = "Ошибка" Then

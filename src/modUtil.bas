@@ -17,6 +17,7 @@ Public Const SH_GANTT As String = "Гант"
 Public Const SH_SUM As String = "Сводка"
 Public Const SH_HELP As String = "Справка"
 Public Const SH_CFG As String = "Конфигураторы"
+Public Const SH_DB As String = "БД"
 
 ' Схема листа «График»: A ID, B ФИО, C Смена (бригада), D Цех, дни — начиная с E
 Public Const ROSTER_SHIFT_COL As Long = 3
@@ -118,11 +119,13 @@ Public Type ProcRec
     SetupAfterMin As Long
     setupPeople As Double
     status As String
-    Msg As String
+    msg As String
     shop As String
     IsRepair As Boolean
     repairMin As Long
 End Type
+Public gMatEditRow As Long
+
 
 Public Function ShByName(ByVal nm As String) As Worksheet
     On Error Resume Next
@@ -274,7 +277,7 @@ End Function
 
 Public Function EmptyProc() As ProcRec
     EmptyProc.status = ""
-    EmptyProc.Msg = ""
+    EmptyProc.msg = ""
 End Function
 
 Public Sub ReadShifts(ByVal ws As Worksheet, ByRef shifts() As ShiftRec, ByRef n As Long)
@@ -1231,6 +1234,7 @@ Public Sub EnsureProcId(ByVal r As Long)
         End If
     End If
 End Sub
+
 
 
 

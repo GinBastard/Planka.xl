@@ -90,9 +90,9 @@ Public Function Compute() As Boolean
                         If P(i).startDt < P(j).endDt And P(j).startDt < P(i).endDt Then
                             SetStatus P(i), "Конфликт процессов"
                             SetStatus P(j), "Конфликт процессов"
-                            P(i).Msg = AddMsg(P(i).Msg, "Пересечение с " & _
+                            P(i).msg = AddMsg(P(i).msg, "Пересечение с " & _
                                        IIf(P(j).IsRepair, "ремонтом", "процессом") & " ID: " & ProcLabel(P(j)))
-                            P(j).Msg = AddMsg(P(j).Msg, "Пересечение с " & _
+                            P(j).msg = AddMsg(P(j).msg, "Пересечение с " & _
                                        IIf(P(i).IsRepair, "ремонтом", "процессом") & " ID: " & ProcLabel(P(i)))
                         End If
                     End If
@@ -140,7 +140,7 @@ Public Function Compute() As Boolean
             If covered < P(i).durMin + P(i).SetupBeforeMin + P(i).SetupAfterMin - 0.5 Then
                 If P(i).status <> "Вне горизонта" Then
                     SetStatus P(i), "Вне смены"
-                    P(i).Msg = AddMsg(P(i).Msg, "Часть времени вне смен")
+                    P(i).msg = AddMsg(P(i).msg, "Часть времени вне смен")
                 End If
             End If
         End If
@@ -166,7 +166,7 @@ Public Function Compute() As Boolean
         For Each bv In bad.keys
             If InStr(pKeys(i), "|" & CStr(bv) & "|") > 0 Then
                 SetStatus P(i), "Нехватка людей"
-                P(i).Msg = AddMsg(P(i).Msg, "Смена " & ShiftKeyText(CStr(bv)) & ": " & bad(bv))
+                P(i).msg = AddMsg(P(i).msg, "Смена " & ShiftKeyText(CStr(bv)) & ": " & bad(bv))
             End If
         Next bv
     Next i
@@ -180,7 +180,7 @@ Public Function Compute() As Boolean
             wsP.Cells(r, 15).Value = P(i).endDt
         End If
         wsP.Cells(r, 16).Value = P(i).status
-        wsP.Cells(r, 17).Value = P(i).Msg
+        wsP.Cells(r, 17).Value = P(i).msg
         Select Case P(i).status
         Case "ОК": cc = RGB(226, 239, 218)
         Case "Вне смены": cc = RGB(255, 242, 204)
@@ -364,7 +364,7 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
         li = FindCode(lineArr, P.lineCode, 1)
         If li = 0 Then
             P.status = "Ошибка"
-            P.Msg = "Линия не найдена в справочнике"
+            P.msg = "Линия не найдена в справочнике"
             ReadProc = P
             Exit Function
         End If
@@ -373,7 +373,7 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
         P.repairMin = CLng(RoundUpTo(AsDbl(ws.Cells(r, 22).Value), stepMin))
         If P.repairMin < stepMin Then
             P.status = "Ошибка"
-            P.Msg = "Не задана длительность ремонта"
+            P.msg = "Не задана длительность ремонта"
             ReadProc = P
             Exit Function
         End If
@@ -386,7 +386,7 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
         End If
         If Not hasStart Then
             P.status = "Ошибка"
-            P.Msg = "Не задано время начала"
+            P.msg = "Не задано время начала"
             ReadProc = P
             Exit Function
         End If
@@ -399,11 +399,11 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
         P.endDt = P.ProdEndDt
         If smin < 0 Then
             SetStatus P, "Вне горизонта"
-            P.Msg = AddMsg(P.Msg, "Начало раньше начала горизонта")
+            P.msg = AddMsg(P.msg, "Начало раньше начала горизонта")
         End If
         If smin + P.durMin > days * 1440# + 0.5 Then
             SetStatus P, "Вне горизонта"
-            P.Msg = AddMsg(P.Msg, "Конец позже конца горизонта")
+            P.msg = AddMsg(P.msg, "Конец позже конца горизонта")
         End If
         If P.status = "" Then P.status = "ОК"
         ReadProc = P
@@ -415,13 +415,13 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
 
     If li = 0 Then
         P.status = "Ошибка"
-        P.Msg = "Линия не найдена в справочнике"
+        P.msg = "Линия не найдена в справочнике"
         ReadProc = P
         Exit Function
     End If
     If pi = 0 Then
         P.status = "Ошибка"
-        P.Msg = "Продукт не найден в справочнике"
+        P.msg = "Продукт не найден в справочнике"
         ReadProc = P
         Exit Function
     End If
@@ -430,7 +430,7 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
 
     If Not LineAllowsType(CStr(lineArr(li, 3)), CStr(prodArr(pi, 5))) Then
         P.status = "Ошибка"
-        P.Msg = "Тип линии «" & Trim$(CStr(lineArr(li, 3))) & "» линии " & _
+        P.msg = "Тип линии «" & Trim$(CStr(lineArr(li, 3))) & "» линии " & _
                 P.lineCode & " не подходит продукту (тип линии продукта: " & _
                 Trim$(CStr(prodArr(pi, 5))) & ")"
         ReadProc = P
@@ -477,25 +477,25 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
 
     If Not hasStart Then
         P.status = "Ошибка"
-        P.Msg = "Не задано время начала"
+        P.msg = "Не задано время начала"
         ReadProc = P
         Exit Function
     End If
     If P.qty <= 0 Then
         P.status = "Ошибка"
-        P.Msg = "Не задано количество"
+        P.msg = "Не задано количество"
         ReadProc = P
         Exit Function
     End If
     If P.speed <= 0 Then
         P.status = "Ошибка"
-        P.Msg = "Не задана скорость"
+        P.msg = "Не задана скорость"
         ReadProc = P
         Exit Function
     End If
     If P.streams <= 0 Then
         P.status = "Ошибка"
-        P.Msg = "Не задано число ручьёв"
+        P.msg = "Не задано число ручьёв"
         ReadProc = P
         Exit Function
     End If
@@ -513,11 +513,11 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
 
     If smin < 0 Then
         SetStatus P, "Вне горизонта"
-        P.Msg = AddMsg(P.Msg, "Начало раньше начала горизонта")
+        P.msg = AddMsg(P.msg, "Начало раньше начала горизонта")
     End If
     If smin + P.durMin > days * 1440# + 0.5 Then
         SetStatus P, "Вне горизонта"
-        P.Msg = AddMsg(P.Msg, "Конец позже конца горизонта")
+        P.msg = AddMsg(P.msg, "Конец позже конца горизонта")
     End If
 
     ' --- работа в выходной, если в «Графике» на это время никого нет
@@ -536,17 +536,17 @@ Private Function ReadProc(ByVal ws As Worksheet, ByVal r As Long, ByVal prodArr 
         slotTxt = "Выходной " & Format$(slotS, "dd.mm") & " (" & shifts(slotJ).Name & " " & _
                   FormatMin(shifts(slotJ).StartMin) & "–" & FormatMin(shifts(slotJ).EndMin) & _
                   "): людей в графике нет"
-        P.Msg = AddMsg(P.Msg, slotTxt)
+        P.msg = AddMsg(P.msg, slotTxt)
         mins = (CDbl(offD) - CDbl(P.startDt)) * 1440#
         If mins > 0 And stepMin > 0 Then mins = Int(mins / stepMin + 0.0001) * stepMin
         qtyMax = Int(P.speed * P.streams * mins)
         If qtyMax > 0 Then
-            P.Msg = AddMsg(P.Msg, "чтобы успеть, укажите не больше " & _
+            P.msg = AddMsg(P.msg, "чтобы успеть, укажите не больше " & _
                                   Format$(qtyMax, "#,##0") & _
                                   IIf(Len(P.Unit) > 0, " " & P.Unit, "") & _
                                   " или сдвиньте начало")
         Else
-            P.Msg = AddMsg(P.Msg, "начало уже в нерабочее время — сдвиньте начало")
+            P.msg = AddMsg(P.msg, "начало уже в нерабочее время — сдвиньте начало")
         End If
     End If
 

@@ -38,6 +38,7 @@ $sheetFiles = @{
     'График'     = 'sheet_roster.bas'
     'Процессы'   = 'sheet_proc.bas'
     'Гант'       = 'sheet_gantt.bas'
+    'Сырьё'      = 'sheet_material.bas'
 }
 
 $utf8 = New-Object System.Text.UTF8Encoding($false)

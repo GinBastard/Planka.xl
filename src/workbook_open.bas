@@ -5,4 +5,5 @@ Private Sub Workbook_Open()
     RunAll
     ShByName(SH_GANTT).Activate
     ScrollGanttToToday
+    PaintMaterials
 End Sub
