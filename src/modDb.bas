@@ -43,12 +43,14 @@ Private Sub InitDbSheet(ByVal ws As Worksheet)
     ws.Range("A11").Value = "Ожидаемый ответ: Код, Название, Ед. изм., Остаток, Мин. остаток, Примечание."
     ws.Range("A12").Value = "Порядок колонок может быть любым: сопоставление задаётся в форме «Настройки БД»."
     ws.Range("A13").Value = "Пароль хранится в книге открытым текстом. Не пересылайте книгу посторонним."
+    On Error Resume Next
     ws.Columns(1).ColumnWidth = 62
     ws.Columns(2).ColumnWidth = 70
     ws.Range("A1:A9").Font.Bold = True
     ws.Range("B6").WrapText = True
     ws.Range("B7").WrapText = True
     ws.Range("B9").NumberFormat = "dd.mm.yyyy hh:mm"
+    On Error GoTo 0
 End Sub
 
 ' Прячет лист настроек от случайных правок. Вызывается при настройке книги.
@@ -104,7 +106,9 @@ Public Sub DbWriteSetup(ByVal srv As String, ByVal dbn As String, ByVal usr As S
     ws.Range("B6").Value = connStr
     ws.Range("B7").Value = sql
     ws.Range("B8").Value = mapStr
+    On Error Resume Next
     ws.Range("B9").NumberFormat = "dd.mm.yyyy hh:mm"
+    On Error GoTo 0
     ws.Range("B9").Value = Now
     Application.EnableEvents = True
 End Sub
