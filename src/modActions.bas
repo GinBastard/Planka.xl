@@ -2,6 +2,34 @@ Option Explicit
 
 Public gProcListRow As Long
 
+' Обёртки без аргументов для кнопок палитры.
+' Excel 2013 не передаёт аргумент из строки OnAction вида 'MarkSel "Д"',
+' поэтому кнопка привязана к этим процедурам.
+Public Sub MarkDay()
+    MarkSel "Д"
+End Sub
+
+Public Sub MarkNight()
+    MarkSel "Н"
+End Sub
+
+Public Sub MarkOff()
+    MarkSel "В"
+End Sub
+
+Public Sub MarkSick()
+    MarkSel "Б"
+End Sub
+
+Public Sub MarkVac()
+    MarkSel "О"
+End Sub
+
+Public Sub MarkStudy()
+    MarkSel "С"
+End Sub
+
+
 Public Sub RunAll()
     On Error GoTo EH
     Dim prevScreen As Boolean, prevEvents As Boolean

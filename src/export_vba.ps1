@@ -18,8 +18,13 @@ $ErrorActionPreference = 'Stop'
 
 $src  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repo = Split-Path -Parent $src
-$book = Get-ChildItem -Path $repo -Filter '10_*.xlsm' -File | Select-Object -First 1
+# Резервные копии лежат в той же папке и подходят под маску — отсеиваем их по слову в имени.
+$book = Get-ChildItem -Path $repo -Filter '10_*.xlsm' -File |
+    Where-Object { $_.Name -notmatch 'резерв|копи|копия|backup' } |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
 if (-not $book) { throw 'Рабочая книга 10_*.xlsm не найдена рядом с папкой src' }
+Write-Output ('источник: ' + $book.Name)
 
 $temp = Join-Path $env:TEMP ('planka_export_' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
