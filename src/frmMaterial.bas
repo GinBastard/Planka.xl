@@ -71,15 +71,38 @@ End Sub
 
 Private Sub LoadRow(ByVal r As Long)
     Dim ws As Worksheet
+    Dim unitName As String
     Set ws = ShByName(SH_MAT)
     If ws Is Nothing Then Exit Sub
-    mCode.Text = CStr(ws.Cells(r, 1).Value)
-    mName.Text = CStr(ws.Cells(r, 2).Value)
-    mUnit.Text = CStr(ws.Cells(r, 3).Value)
-    mQty.Text = NumText(AsDbl(ws.Cells(r, 4).Value, 0))
-    mMinQty.Text = NumText(AsDbl(ws.Cells(r, 5).Value, 0))
+    mCode.Value = CStr(ws.Cells(r, 1).Value)
+    mName.Value = CStr(ws.Cells(r, 2).Value)
+    unitName = Trim$(CStr(ws.Cells(r, 3).Value))
+    SetComboValue mUnit, unitName
+    mQty.Value = NumText(AsDbl(ws.Cells(r, 4).Value, 0))
+    mMinQty.Value = NumText(AsDbl(ws.Cells(r, 5).Value, 0))
     mActive.Value = (NormCode(CStr(ws.Cells(r, 6).Value)) <> "НЕТ")
-    mNote.Text = CStr(ws.Cells(r, 7).Value)
+    mNote.Value = CStr(ws.Cells(r, 7).Value)
+End Sub
+
+' Ставит значение в список единиц. Если такого значения в списке нет,
+' оно сначала добавляется: иначе Excel падает с ошибкой 380 «Invalid property value».
+Private Sub SetComboValue(ByVal cbo As MSForms.ComboBox, ByVal v As String)
+    Dim i As Long
+    v = Trim$(v)
+    If Len(v) = 0 Then
+        On Error Resume Next
+        cbo.ListIndex = -1
+        On Error GoTo 0
+        Exit Sub
+    End If
+    For i = 0 To cbo.ListCount - 1
+        If StrComp(Trim$(cbo.List(i)), v, vbTextCompare) = 0 Then
+            cbo.ListIndex = i
+            Exit Sub
+        End If
+    Next i
+    cbo.AddItem v
+    cbo.ListIndex = cbo.ListCount - 1
 End Sub
 
 Private Function NumOk(ByVal s As String) As Boolean
@@ -100,10 +123,10 @@ Public Sub SaveMaterial()
     Dim code As String, nm As String, unitName As String, note As String
     Dim q As Double, mn As Double
 
-    code = UCase$(Trim$(mCode.Text))
-    nm = Trim$(mName.Text)
-    unitName = Trim$(mUnit.Text)
-    note = Trim$(mNote.Text)
+    code = UCase$(Trim$(mCode.Value))
+    nm = Trim$(mName.Value)
+    unitName = Trim$(mUnit.Value)
+    note = Trim$(mNote.Value)
 
     If Len(code) = 0 Then
         MsgBox "Укажите код сырья.", vbExclamation, "Сырьё"
@@ -113,17 +136,17 @@ Public Sub SaveMaterial()
         MsgBox "Укажите название.", vbExclamation, "Сырьё"
         Exit Sub
     End If
-    If Not NumOk(mQty.Text) Then
+    If Not NumOk(mQty.Value) Then
         MsgBox "Остаток должен быть числом.", vbExclamation, "Сырьё"
         Exit Sub
     End If
-    If Not NumOk(mMinQty.Text) Then
+    If Not NumOk(mMinQty.Value) Then
         MsgBox "Минимальный остаток должен быть числом.", vbExclamation, "Сырьё"
         Exit Sub
     End If
 
-    q = AsDbl(Replace(Trim$(mQty.Text), ",", "."), 0)
-    mn = AsDbl(Replace(Trim$(mMinQty.Text), ",", "."), 0)
+    q = AsDbl(Replace(Trim$(mQty.Value), ",", "."), 0)
+    mn = AsDbl(Replace(Trim$(mMinQty.Value), ",", "."), 0)
 
     If q < 0 Or mn < 0 Then
         MsgBox "Количество не может быть отрицательным.", vbExclamation, "Сырьё"
@@ -210,7 +233,8 @@ Private Function MakeCombo(ByVal nm As String, ByVal l As Double, ByVal t As Dou
     c.Top = t
     c.Width = w
     c.Height = 16
-    c.Style = 2
+    ' 0 — можно выбрать из списка или вписать своё (единицы из базы могут быть любыми)
+    c.Style = 0
     c.Font.Size = 9
     Set MakeCombo = c
 End Function
