@@ -9,7 +9,6 @@ Private Sub Worksheet_Change(ByVal Target As Range)
     RunAll
     Exit Sub
 EH:
-    Application.EnableEvents = True
     MsgBox "Не удалось обновить график после изменения активности сотрудника: " & _
            Err.Description, vbExclamation, "Сотрудники"
 End Sub

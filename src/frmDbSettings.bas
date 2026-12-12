@@ -188,20 +188,25 @@ Private Sub mRun_Click()
 
     mFields = rs.Fields.Count
     ShowPreview rs
-    FillMapCombos rs, IIf(mFields > 0, PickMap(), mSavedMap)
+    FillMapCombos rs, IIf(mFields > 0, PickMap(rs), mSavedMap)
     SaveFields
     DbStatus "База: запрос выполнен (" & Format$(Now, "dd.mm.yyyy hh:nn") & ")"
 End Sub
 
-' Сохранённое сопоставление, если оно подходит к числу колонок ответа,
-' иначе — по порядку: 1,2,3,4,5,6 (сколько есть колонок).
-Private Function PickMap() As String
+' Сохранённое сопоставление, если оно подходит к числу колонок ответа.
+' Если сопоставление не задано — угадываем по названиям колонок,
+' и только в крайнем случае берём колонки по порядку.
+Private Function PickMap(ByVal rs As Object) As String
     Dim a() As Long, i As Long, s As String
     a = DbParseMap(mSavedMap)
     If a(1) = 0 Then
-        For i = 1 To 6
-            If i <= mFields Then a(i) = i Else a(i) = 0
-        Next i
+        s = DbGuessMap(rs)
+        a = DbParseMap(s)
+        If a(1) = 0 Then
+            For i = 1 To 6
+                If i <= mFields Then a(i) = i Else a(i) = 0
+            Next i
+        End If
     End If
     s = DbMapToString(a)
     PickMap = s

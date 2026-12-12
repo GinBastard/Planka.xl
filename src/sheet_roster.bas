@@ -51,7 +51,14 @@ Private Sub Worksheet_Change(ByVal Target As Range)
     Application.EnableEvents = True
     Exit Sub
 EH:
-    Application.EnableEvents = True
+    ' Не включаем события повторно при вложенных ошибках: их может перехватывать
+    ' внешний код, у которого события намеренно выключены.
+    If Err.Number <> 0 Then
+        If MsgBox("Не удалось перекрасить график: " & Err.Description & vbCrLf & _
+                  "Включить обработку событий заново?", vbQuestion + vbYesNo, "График") = vbYes Then
+            Application.EnableEvents = True
+        End If
+    End If
 End Sub
 
 ' Двойной щелчок по «№ смены» — выбор из списка смен

@@ -41,7 +41,7 @@ Private Sub InitDbSheet(ByVal ws As Worksheet)
     ws.Range("A8").Value = "Сопоставление колонок (код;название;ед;остаток;мин;примечание)"
     ws.Range("A9").Value = "Обновлено"
     ws.Range("A11").Value = "Ожидаемый ответ: Код, Название, Ед. изм., Остаток, Мин. остаток, Примечание."
-    ws.Range("A12").Value = "Порядок колонок может быть любым: сопоставление задаётся в форме «Настройки БД»."
+    ws.Range("A12").Value = "Порядок колонок может быть любым: сопоставление задаётся в форме «Настройки внешней БД»."
     ws.Range("A13").Value = "Пароль хранится в книге открытым текстом. Не пересылайте книгу посторонним."
     On Error Resume Next
     ws.Columns(1).ColumnWidth = 62
@@ -94,9 +94,11 @@ End Sub
 Public Sub DbWriteSetup(ByVal srv As String, ByVal dbn As String, ByVal usr As String, ByVal pwd As String, _
                         ByVal trusted As Boolean, ByVal connStr As String, ByVal sql As String, ByVal mapStr As String)
     Dim ws As Worksheet
+    Dim prevEvents As Boolean
     Set ws = DbSetupSheet(True)
     If ws Is Nothing Then Exit Sub
 
+    prevEvents = Application.EnableEvents
     Application.EnableEvents = False
     ws.Range("B1").Value = srv
     ws.Range("B2").Value = dbn
@@ -110,7 +112,7 @@ Public Sub DbWriteSetup(ByVal srv As String, ByVal dbn As String, ByVal usr As S
     ws.Range("B9").NumberFormat = "dd.mm.yyyy hh:mm"
     On Error GoTo 0
     ws.Range("B9").Value = Now
-    Application.EnableEvents = True
+    Application.EnableEvents = prevEvents
 End Sub
 
 ' ---------- строка подключения ----------
@@ -185,6 +187,9 @@ Public Function DbFetch(ByVal connStr As String, ByVal sql As String, ByRef errM
     Set rs = CreateObject("ADODB.Recordset")
     rs.CursorLocation = 3
     rs.Open sql, cn, 3, 1
+    ' Отсоединяем набор от соединения: иначе после cn.Close все поля становятся
+    ' недоступны (ошибка 3704 «операция не допускается, если объект закрыт»).
+    Set rs.ActiveConnection = Nothing
     cn.Close
     Set DbFetch = rs
     Exit Function
@@ -192,6 +197,7 @@ Public Function DbFetch(ByVal connStr As String, ByVal sql As String, ByRef errM
 Failed:
     errMsg = Err.Description
     On Error Resume Next
+    If Not rs Is Nothing Then rs.Close
     cn.Close
 End Function
 
@@ -233,6 +239,40 @@ Public Function DbMapToString(a() As Long) As String
                     CStr(a(4)) & ";" & CStr(a(5)) & ";" & CStr(a(6))
 End Function
 
+' Подбирает сопоставление по названиям колонок ответа.
+' Нужна, когда в книге ещё ничего не настроено: иначе ответ с 3 колонками
+' разложился бы неверно (например, вес попал бы в «Ед. изм.»).
+Public Function DbGuessMap(ByVal rs As Object) As String
+    Dim a(1 To 6) As Long
+    Dim i As Long, n As Long, nm As String
+
+    n = rs.Fields.Count
+    For i = 0 To n - 1
+        nm = LCase$(CStr(rs.Fields(i).Name))
+        If a(1) = 0 And (InStr(nm, "код") > 0 Or InStr(nm, "code") > 0 Or _
+                         InStr(nm, "артикул") > 0 Or InStr(nm, "id") > 0) Then
+            a(1) = i + 1
+        ElseIf a(2) = 0 And (InStr(nm, "наимен") > 0 Or InStr(nm, "назван") > 0 Or _
+                             InStr(nm, "name") > 0 Or InStr(nm, "сырь") > 0) Then
+            a(2) = i + 1
+        ElseIf a(3) = 0 And (InStr(nm, "ед") > 0 And InStr(nm, "изм") > 0 Or _
+                             InStr(nm, "unit") > 0) Then
+            a(3) = i + 1
+        ElseIf a(5) = 0 And (InStr(nm, "мин") > 0 Or InStr(nm, "min") > 0) Then
+            a(5) = i + 1
+        ElseIf a(6) = 0 And (InStr(nm, "примеч") > 0 Or InStr(nm, "коммент") > 0 Or _
+                             InStr(nm, "note") > 0) Then
+            a(6) = i + 1
+        ElseIf a(4) = 0 And (InStr(nm, "остат") > 0 Or InStr(nm, "вес") > 0 Or _
+                             InStr(nm, "кол") > 0 Or InStr(nm, "qty") > 0 Or _
+                             InStr(nm, "amount") > 0 Or InStr(nm, "сумм") > 0) Then
+            a(4) = i + 1
+        End If
+    Next i
+
+    DbGuessMap = DbMapToString(a)
+End Function
+
 ' ---------- поиск строки сырья по коду ----------
 
 Public Function FindMaterialRow(ByVal ws As Worksheet, ByVal code As String) As Long
@@ -268,13 +308,19 @@ Public Function DbUpdateStock(ByVal connStr As String, ByVal sql As String, ByVa
     End If
 
     Set rs = DbFetch(connStr, sql, errMsg)
-    If rs Is Nothing Then Exit Function
+    If rs Is Nothing Then
+        If Len(errMsg) = 0 Then errMsg = "Запрос не выполнен."
+        Exit Function
+    End If
     If rs.EOF Then
-        errMsg = "Запрос вернул 0 строк."
+        rs.Close
+        errMsg = "Запрос вернул 0 строк — обновлять нечего."
         Exit Function
     End If
 
     DbUpdateStock = DbApplyRs(rs, mapStr, nUpd, nAdd, nSkip, errMsg)
+    On Error Resume Next
+    rs.Close
 End Function
 
 ' Раскладывает строки ответа по листу «Сырьё»: код есть — обновляем, кода нет — добавляем.
@@ -284,6 +330,7 @@ Public Function DbApplyRs(ByVal rs As Object, ByVal mapStr As String, _
     Dim mp() As Long
     Dim r As Long, rr As Long
     Dim code As String
+    Dim prevEvents As Boolean, prevScreen As Boolean
 
     nUpd = 0
     nAdd = 0
@@ -291,7 +338,12 @@ Public Function DbApplyRs(ByVal rs As Object, ByVal mapStr As String, _
 
     mp = DbParseMap(mapStr)
     If mp(1) = 0 Then
-        errMsg = "Не указано, из какой колонки брать код сырья."
+        ' Сопоставление не задано — подбираем по названиям колонок.
+        mp = DbParseMap(DbGuessMap(rs))
+    End If
+    If mp(1) = 0 Then
+        errMsg = "Не удалось определить, где в ответе код сырья. Откройте «Настройки внешней БД»," & vbCrLf & _
+                 "нажмите «Выполнить запрос» и укажите колонки вручную."
         Exit Function
     End If
 
@@ -306,6 +358,8 @@ Public Function DbApplyRs(ByVal rs As Object, ByVal mapStr As String, _
         Exit Function
     End If
 
+    prevScreen = Application.ScreenUpdating
+    prevEvents = Application.EnableEvents
     Application.ScreenUpdating = False
     Application.EnableEvents = False
     On Error GoTo Failed
@@ -340,16 +394,16 @@ Public Function DbApplyRs(ByVal rs As Object, ByVal mapStr As String, _
         rs.MoveNext
     Loop
 
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     DbApplyRs = True
     Exit Function
 
 Failed:
     errMsg = "Ошибка при записи на лист: " & Err.Description
     On Error Resume Next
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
 End Function
 
 ' ---------- выгрузка ответа на отдельный лист ----------
@@ -358,11 +412,15 @@ Public Function DbDumpToSheet(ByVal connStr As String, ByVal sql As String, ByRe
     Dim rs As Object, ws As Worksheet
     Dim i As Long, r As Long, c As Long
     Dim cn As Long
+    Dim prevEvents As Boolean, prevScreen As Boolean
 
     DbDumpToSheet = -1
 
     Set rs = DbFetch(connStr, sql, errMsg)
-    If rs Is Nothing Then Exit Function
+    If rs Is Nothing Then
+        If Len(errMsg) = 0 Then errMsg = "Запрос не выполнен."
+        Exit Function
+    End If
 
     Set ws = ShByName(DB_DUMP)
     If ws Is Nothing Then
@@ -370,8 +428,12 @@ Public Function DbDumpToSheet(ByVal connStr As String, ByVal sql As String, ByRe
         ws.Name = DB_DUMP
     End If
 
+    prevScreen = Application.ScreenUpdating
+    prevEvents = Application.EnableEvents
     Application.ScreenUpdating = False
     Application.EnableEvents = False
+    On Error GoTo Failed
+
     ws.Cells.Clear
 
     cn = rs.Fields.Count
@@ -396,17 +458,29 @@ Public Function DbDumpToSheet(ByVal connStr As String, ByVal sql As String, ByRe
     ws.Activate
     ws.Cells(1, 1).Select
 
-    Application.EnableEvents = True
-    Application.ScreenUpdating = True
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
     DbDumpToSheet = r - 1
+    On Error Resume Next
+    rs.Close
+    Exit Function
+
+Failed:
+    errMsg = "Ошибка при выгрузке на лист: " & Err.Description
+    On Error Resume Next
+    Application.EnableEvents = prevEvents
+    Application.ScreenUpdating = prevScreen
+    rs.Close
 End Function
 
 ' ---------- статус на листе «Сырьё» ----------
 
 Public Sub DbStatus(ByVal txt As String, Optional ByVal ok As Boolean = True)
     Dim ws As Worksheet
+    Dim prevEvents As Boolean
     Set ws = ShByName(SH_MAT)
     If ws Is Nothing Then Exit Sub
+    prevEvents = Application.EnableEvents
     Application.EnableEvents = False
     With ws.Range("Q1")
         .Value = txt
@@ -414,7 +488,7 @@ Public Sub DbStatus(ByVal txt As String, Optional ByVal ok As Boolean = True)
         .Font.Bold = True
         .Font.Color = IIf(ok, RGB(0, 110, 0), RGB(170, 0, 0))
     End With
-    Application.EnableEvents = True
+    Application.EnableEvents = prevEvents
 End Sub
 
 ' ---------- точки входа для кнопок ----------
@@ -433,11 +507,11 @@ Public Sub RefreshStockFromDb()
     If Len(connStr) = 0 Then connStr = DbBuildConn(srv, dbn, usr, pwd, trusted)
 
     If Len(Trim$(srv)) = 0 And Len(Trim$(connStr)) = 0 Then
-        MsgBox "Сначала настройте подключение: кнопка «Настройки БД».", vbExclamation, "Склад сырья"
+        MsgBox "Сначала настройте подключение: кнопка «Настройки внешней БД».", vbExclamation, "Склад сырья"
         Exit Sub
     End If
     If Len(Trim$(sql)) = 0 Then
-        MsgBox "Не сохранён SQL-запрос. Откройте «Настройки БД».", vbExclamation, "Склад сырья"
+        MsgBox "Не сохранён SQL-запрос. Откройте «Настройки внешней БД».", vbExclamation, "Склад сырья"
         Exit Sub
     End If
 

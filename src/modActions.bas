@@ -32,6 +32,18 @@ Public Sub EditMaterial()
     frmMaterial.Show
 End Sub
 
+' Открывает форму правки для конкретной строки листа «Сырьё».
+' Нужна для двойного щелчка: там нельзя полагаться на ActiveCell.
+Public Sub EditMaterialRow(ByVal r As Long)
+    Dim ws As Worksheet
+    Set ws = ShByName(SH_MAT)
+    If ws Is Nothing Then Exit Sub
+    If r < 4 Then Exit Sub
+    If Len(Trim$(CStr(ws.Cells(r, 1).Value))) = 0 Then Exit Sub
+    gMatEditRow = r
+    frmMaterial.Show
+End Sub
+
 Public Sub DeleteMaterial()
     Dim ws As Worksheet, r As Long
     Dim code As String, nm As String
@@ -172,10 +184,13 @@ End Sub
 Public Sub NormalizeMaterials(ByVal Target As Range)
     Dim ws As Worksheet, c As Range, r As Long
     Dim v As Variant, lastRow As Long
+    Dim prevEvents As Boolean
 
     Set ws = ShByName(SH_MAT)
     If ws Is Nothing Then Exit Sub
 
+    ' Возвращаем прежнее значение, иначе вызов из расчёта включит события посреди работы.
+    prevEvents = Application.EnableEvents
     Application.EnableEvents = False
     On Error GoTo Done
 
@@ -206,7 +221,7 @@ Public Sub NormalizeMaterials(ByVal Target As Range)
     Next r
 
 Done:
-    Application.EnableEvents = True
+    Application.EnableEvents = prevEvents
 End Sub
 
 
@@ -292,7 +307,7 @@ Public Sub ClearGantt()
     ws.UsedRange.Clear
     ws.Cells.ClearComments
     With ws.Cells(1, 4)
-        .Value = "Нажмите «Пересчитать и нарисовать» на листе «Процессы»"
+        .Value = "Нажмите «Пересчитать и построить» на листе «Процессы»"
         .Font.Size = 12
         .Font.Italic = True
         .Font.Color = RGB(120, 120, 120)
@@ -2257,5 +2272,27 @@ Public Sub FixRepairButtonCaption()
             sh.TextFrame.Characters.Font.Name = "Calibri"
         End If
     Next sh
+    On Error GoTo 0
+End Sub
+
+' Разово правит подписи кнопок: расчёт и внешняя база.
+Public Sub FixAllButtonCaptions()
+    On Error Resume Next
+    Dim ws As Worksheet, sh As Shape, cap As String
+    For Each ws In ThisWorkbook.Worksheets
+        For Each sh In ws.Shapes
+            cap = ""
+            Select Case sh.OnAction
+                Case "RunAll": cap = "Пересчитать и построить"
+                Case "ShowDbSettings": cap = "Настройки внешней БД"
+                Case "RefreshStockFromDb": cap = "Обновить из внешней БД"
+            End Select
+            If Len(cap) > 0 Then
+                sh.TextFrame.Characters.Text = cap
+                sh.TextFrame.Characters.Font.Size = 9
+                sh.TextFrame.Characters.Font.Name = "Calibri"
+            End If
+        Next sh
+    Next ws
     On Error GoTo 0
 End Sub
